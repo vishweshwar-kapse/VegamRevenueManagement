@@ -79,16 +79,16 @@ router.put(
             }
 
             const parsed = Number(value);
-            const isValid = Number.isFinite(parsed) && parsed > 0 && /^\d+(\.\d{1,2})?$/.test(String(value));
+            const isValid = Number.isFinite(parsed) && parsed > 0 && /^\d+(\.\d{1,6})?$/.test(String(value));
             if (!isValid) {
               res.status(400).json({
                 success: false,
-                message: `Invalid rate for ${fromCur} -> ${toCur}. Use a positive value with up to two decimal places.`,
+                message: `Invalid rate for ${fromCur} -> ${toCur}. Use a positive value with up to six decimal places.`,
               });
               return;
             }
 
-            nextRates[toCur] = Number(parsed.toFixed(2));
+            nextRates[toCur] = Number(parsed.toFixed(6));
           }
 
           normalizedRates[fromCur] = nextRates;

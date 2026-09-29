@@ -19,6 +19,9 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
+// Rates are stored with up to this many decimals (server enforces the same limit).
+const RATE_DECIMALS = 6;
+
 // First month shown when the grid is empty.
 const DEFAULT_START = { month: 4, year: 2026 }; // April 2026
 
@@ -310,11 +313,13 @@ export default function CurrencyRatesPage() {
             return (
               <InputNumber
                 value={getCellValue(rows[rowIndex].rates, fromCur, record.toCur) ?? null}
-                onChange={(value) => updateCell(rowIndex, fromCur, record.toCur, value as number | null)}
+                onChange={(value) => updateCell(
+                  rowIndex, fromCur, record.toCur,
+                  value === null || value === undefined ? null : Number(Number(value).toFixed(RATE_DECIMALS))
+                )}
                 disabled={!canEdit || isDiagonal}
                 placeholder="—"
-                min={0.01}
-                precision={2}
+                min={0.000001}
                 step={0.01}
                 controls={false}
                 style={{ width: '100%' }}
