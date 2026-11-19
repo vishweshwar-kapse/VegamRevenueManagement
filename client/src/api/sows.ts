@@ -24,6 +24,7 @@ export interface SOWListParams {
   status?: SOWStatus;
   customerId?: string;
   plantId?: string;
+  fy?: string;          // e.g. "FY26-27"
   page?: number;
   limit?: number;
 }

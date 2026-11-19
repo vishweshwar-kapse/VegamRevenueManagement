@@ -16,6 +16,7 @@ import { PO, POStatus, Customer, CustomerPlant, SOW } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
 import { PO_STATUS_COLORS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
+import { getFYOptions } from '@/utils/forecastBulk';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import { saveBlob, today, FailedRow } from '@/utils/excelBulk';
 import {
@@ -27,6 +28,9 @@ import POFormDrawer from './POFormDrawer';
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
 
+const FY_OPTIONS = getFYOptions();
+const CURRENT_FY = FY_OPTIONS[1];
+
 export default function POPage() {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
@@ -37,11 +41,12 @@ export default function POPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedPO, setSelectedPO] = useState<PO | null>(null);
   const [statusFilter, setStatusFilter] = useState<POStatus | undefined>(undefined);
+  const [fyFilter, setFyFilter] = useState<string | undefined>(CURRENT_FY);
   const [search, setSearch] = useState('');
 
   const { data, isLoading } = useQuery({
-    queryKey: ['pos', statusFilter],
-    queryFn: () => posApi.list({ status: statusFilter, limit: 200 }),
+    queryKey: ['pos', fyFilter, statusFilter],
+    queryFn: () => posApi.list({ fy: fyFilter, status: statusFilter, limit: 200 }),
     enabled: isForecastUser,
   });
 
@@ -302,6 +307,14 @@ export default function POPage() {
       {/* Filters */}
       <Card size="small" style={{ marginBottom: 12 }} styles={{ body: { padding: '10px 12px' } }}>
         <Space wrap>
+          <Select
+            value={fyFilter}
+            placeholder="All fiscal years"
+            allowClear
+            style={{ width: 150 }}
+            onChange={setFyFilter}
+            options={FY_OPTIONS.map((fy) => ({ value: fy, label: fy }))}
+          />
           <Select
             value={statusFilter}
             placeholder="All statuses"

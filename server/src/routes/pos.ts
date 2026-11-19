@@ -9,6 +9,7 @@ import User, { FORECAST_ROLES } from '../models/User';
 import { protect, authorize, AuthRequest } from '../middleware/auth';
 import { uploadPO } from '../middleware/upload';
 import { recomputeSignedState } from '../services/poCascade';
+import { FY_PATTERN, fyDateRangeUTC } from '../utils/fiscalYear';
 
 const router = Router();
 router.use(protect);
@@ -45,16 +46,22 @@ router.get(
     query('status').optional().isIn(['open', 'partial', 'closed', 'cancelled']),
     query('customerId').optional().isMongoId(),
     query('sowId').optional().isMongoId(),
+    query('fy').optional().matches(FY_PATTERN).withMessage('FY must look like FY26-27'),
     query('page').optional().isInt({ min: 1 }),
     query('limit').optional().isInt({ min: 1, max: 200 }),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const { status, customerId, sowId, page = 1, limit = 50 } = req.query;
+      const { status, customerId, sowId, fy, page = 1, limit = 50 } = req.query;
       const filter: Record<string, unknown> = { isActive: true };
       if (status) filter.status = status;
       if (customerId) filter.customerId = customerId;
       if (sowId) filter['allocations.sowId'] = sowId;
+      if (fy && FY_PATTERN.test(String(fy))) {
+        // A PO belongs to the FY its PO date falls in
+        const { start, end } = fyDateRangeUTC(String(fy));
+        filter.poDate = { $gte: start, $lt: end };
+      }
 
       // Non-admin forecast users only see POs for their assigned sites.
       if (req.user && isForecastUser(req.user.role) && req.user.role !== 'finance_admin') {

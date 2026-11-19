@@ -25,6 +25,7 @@ export interface POListParams {
   status?: POStatus;
   customerId?: string;
   sowId?: string;
+  fy?: string;          // e.g. "FY26-27"
   page?: number;
   limit?: number;
 }

@@ -6,6 +6,8 @@ import SOW from '../models/SOW';
 import PO from '../models/PO';
 import User, { FORECAST_ROLES } from '../models/User';
 import { protect, AuthRequest } from '../middleware/auth';
+import { FISCAL_QUARTERS } from '../utils/fiscalYear';
+import { buildForecastFyView, belongsToFy } from '../services/forecastCarryOver';
 
 const router = Router();
 router.use(protect);
@@ -45,23 +47,25 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     }
 
     // ── Forecast KPIs ─────────────────────────────────────────────────────────
+    // FY-scoped figures, including unsigned amounts carried over from ended FYs
     const allForecasts = await Forecast.find(forecastFilter).lean();
-    const fyForecasts  = allForecasts.filter((f) => f.fy === fy);
+    const fyViews = allForecasts
+      .map((f) => ({ forecast: f, view: buildForecastFyView(f, fy) }))
+      .filter(({ forecast, view }) => belongsToFy(forecast, view));
+    const fyForecasts = fyViews.map(({ forecast }) => forecast);
 
-    const totalForecastValue = fyForecasts.reduce((s, f) => s + f.totalValue, 0);
+    const totalForecastValue = fyViews.reduce((s, { view }) => s + view.planned + view.carriedIn, 0);
     // Numeric PO-driven rollups (forecast status is now a manual lifecycle field).
-    const signedValue        = fyForecasts.reduce((s, f) => s + (f.signedValue || 0), 0);
-    const projectedValue     = fyForecasts.reduce((s, f) => s + (f.projectedValue || 0), 0);
+    const signedValue        = fyViews.reduce((s, { view }) => s + view.signed, 0);
+    const projectedValue     = fyViews.reduce((s, { view }) => s + view.projected, 0);
     const conversionRate     = totalForecastValue > 0
       ? Math.round((signedValue / totalForecastValue) * 1000) / 10
       : 0;
 
     const qTotals = { q1: 0, q2: 0, q3: 0, q4: 0 };
-    for (const f of fyForecasts) {
-      const dist = f.distributions.find((d) => d.fy === fy);
-      if (dist) {
-        qTotals.q1 += dist.q1; qTotals.q2 += dist.q2;
-        qTotals.q3 += dist.q3; qTotals.q4 += dist.q4;
+    for (const { view } of fyViews) {
+      for (const q of FISCAL_QUARTERS) {
+        qTotals[q] += view.quarters[q].planned + (view.carriedInQuarter === q ? view.carriedIn : 0);
       }
     }
 

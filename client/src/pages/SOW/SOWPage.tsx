@@ -17,6 +17,7 @@ import { SOW, SOWStatus, Customer, CustomerPlant, Forecast } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
 import { SOW_STATUS_COLORS, SOW_STATUS_LABELS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
+import { getFYOptions } from '@/utils/forecastBulk';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import { saveBlob, today, FailedRow } from '@/utils/excelBulk';
 import {
@@ -28,6 +29,9 @@ import SOWFormDrawer from './SOWFormDrawer';
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
 
+const FY_OPTIONS = getFYOptions();
+const CURRENT_FY = FY_OPTIONS[1];
+
 export default function SOWPage() {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
@@ -38,11 +42,12 @@ export default function SOWPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedSOW, setSelectedSOW] = useState<SOW | null>(null);
   const [statusFilter, setStatusFilter] = useState<SOWStatus | undefined>(undefined);
+  const [fyFilter, setFyFilter] = useState<string | undefined>(CURRENT_FY);
   const [search, setSearch] = useState('');
 
   const { data, isLoading } = useQuery({
-    queryKey: ['sows', statusFilter],
-    queryFn: () => sowsApi.list({ status: statusFilter, limit: 200 }),
+    queryKey: ['sows', fyFilter, statusFilter],
+    queryFn: () => sowsApi.list({ fy: fyFilter, status: statusFilter, limit: 200 }),
     enabled: isForecastUser,
   });
 
@@ -348,6 +353,14 @@ export default function SOWPage() {
       {/* Filters */}
       <Card size="small" style={{ marginBottom: 12 }} styles={{ body: { padding: '10px 12px' } }}>
         <Space wrap>
+          <Select
+            value={fyFilter}
+            placeholder="All fiscal years"
+            allowClear
+            style={{ width: 150 }}
+            onChange={setFyFilter}
+            options={FY_OPTIONS.map((fy) => ({ value: fy, label: fy }))}
+          />
           <Select
             value={statusFilter}
             placeholder="All statuses"

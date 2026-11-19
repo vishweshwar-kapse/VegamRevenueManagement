@@ -215,6 +215,27 @@ export interface Forecast {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+  /** Figures for the FY requested in the list call, incl. carry-over (absent when no FY filter) */
+  fyView?: ForecastFyView;
+}
+
+export type FiscalQuarterKey = 'q1' | 'q2' | 'q3' | 'q4';
+
+/**
+ * A forecast's figures within one FY. Unsigned amounts from ended FYs carry over
+ * into the current quarter of the current FY (computed server-side, not stored).
+ */
+export interface ForecastFyView {
+  fy: string;
+  planned: number;          // originally planned in this FY
+  signed: number;
+  projected: number;        // still expected in this FY (incl. carried-in amounts)
+  carriedIn: number;
+  carriedInFrom: string[];
+  carriedInQuarter?: FiscalQuarterKey;
+  carriedOut: number;       // unsigned amounts of this ended FY moved forward
+  carriedOutTo?: string;
+  quarters: Record<FiscalQuarterKey, { planned: number; signed: number; projected: number }>;
 }
 
 export interface ForecastSummary {

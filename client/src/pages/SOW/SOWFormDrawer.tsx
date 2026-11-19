@@ -151,7 +151,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
   // Forecasts available for the selected customer. A forecast can back multiple
   // SOWs, so every active forecast for the customer is selectable here.
   const { data: forecastsData } = useQuery({
-    queryKey: ['forecasts-for-sow', selectedCustomerId],
+    queryKey: ['forecasts', 'for-sow', selectedCustomerId],
     queryFn: () => forecastsApi.list({
       customerId: selectedCustomerId,
       limit: 200,

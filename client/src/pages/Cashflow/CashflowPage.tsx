@@ -143,16 +143,13 @@ type MatrixRow = {
   rowTotal: Cell;
 };
 
-const projectedOf = (forecast: Forecast) =>
-  Math.max(
-    (forecast.projectedValue ?? Math.max((forecast.totalValue || 0) - (forecast.signedValue || 0), 0)) || 0,
-    0
-  );
-
+// Each row's amount for a forecast in one quarter of the selected FY. The server's
+// fyView already matches signed value against the plan and carries unsigned
+// amounts from ended FYs into the current quarter.
 const ROWS = [
-  { key: 'projected', label: 'Projected', valueOf: projectedOf },
-  { key: 'recognized', label: 'Recognized', valueOf: (forecast: Forecast) => forecast.signedValue || 0 },
-  { key: 'realized', label: 'Realized', valueOf: (_forecast: Forecast) => 0 },
+  { key: 'projected', label: 'Projected', amountIn: (f: Forecast, q: QuarterKey) => f.fyView?.quarters[q].projected || 0 },
+  { key: 'recognized', label: 'Recognized', amountIn: (f: Forecast, q: QuarterKey) => f.fyView?.quarters[q].signed || 0 },
+  { key: 'realized', label: 'Realized', amountIn: (_f: Forecast, _q: QuarterKey) => 0 },
 ] as const;
 
 function buildMatrix(forecasts: Forecast[], fy: string, targetCurrency: string, rateRows: RateRow[]) {
@@ -168,18 +165,12 @@ function buildMatrix(forecasts: Forecast[], fy: string, targetCurrency: string, 
       const cell = emptyCell();
 
       for (const forecast of forecasts) {
-        // This quarter's share of the forecast's total across all FYs
-        const allFYTotal = (forecast.distributions || []).reduce(
-          (sum, d) => sum + QUARTERS.reduce((s, q) => s + (d[q] || 0), 0),
-          0
-        );
-        const qAmount = forecast.distributions?.find((d) => d.fy === fy)?.[quarter] || 0;
-        const value = row.valueOf(forecast);
-        if (value <= 0 || qAmount <= 0 || allFYTotal <= 0) continue;
+        const quarterAmount = row.amountIn(forecast, quarter);
+        if (quarterAmount <= 0) continue;
 
         // Rates are maintained per month, so convert each month's third of the
         // quarter at that month's rate and sum into the quarter
-        const monthlyAmount = (value * (qAmount / allFYTotal)) / 3;
+        const monthlyAmount = quarterAmount / 3;
         const pair = `${forecast.currency} → ${targetCurrency}`;
         for (const month of months) {
           const resolved = resolveRate(month.key, forecast.currency, targetCurrency);

@@ -7,6 +7,8 @@ import Customer from '../models/Customer';
 import User, { FORECAST_ROLES } from '../models/User';
 import { protect, authorize, AuthRequest } from '../middleware/auth';
 import { generateForecastId } from '../utils/idGenerator';
+import { FY_PATTERN } from '../utils/fiscalYear';
+import { buildForecastFyView, forecastFyFilter, belongsToFy } from '../services/forecastCarryOver';
 
 const router = Router();
 router.use(protect);
@@ -92,8 +94,11 @@ router.get(
     try {
       const { fy, status, customerId, plantId, page = 1, limit = 50 } = req.query;
 
+      const fyKey = fy && FY_PATTERN.test(String(fy)) ? String(fy) : undefined;
       const filter: Record<string, unknown> = { isActive: true };
-      if (fy) filter.fy = fy;
+      // For the current FY this also picks up forecasts whose unsigned amounts
+      // carry over from earlier, ended FYs.
+      if (fyKey) Object.assign(filter, forecastFyFilter(fyKey));
       if (status) filter.status = status;
       if (customerId) filter.customerId = customerId;
       if (plantId) filter.plantId = plantId;
@@ -107,20 +112,35 @@ router.get(
           : { $in: allowedSites };
       }
 
-      const total = await Forecast.countDocuments(filter);
-      const forecasts = await Forecast.find(filter)
+      const populated = (q: ReturnType<typeof Forecast.find>) => q
         .sort({ createdAt: -1 })
-        .limit(Number(limit))
-        .skip((Number(page) - 1) * Number(limit))
         .populate('entityId', 'name entityCode')
         .populate('customerId', 'name code displayName')
         .populate('plantId', 'plantName plantCode currency')
-        .populate('ownerId', 'name email');
+        .populate('ownerId', 'name email')
+        .lean();
+
+      if (!fyKey) {
+        const total = await Forecast.countDocuments(filter);
+        const forecasts = await populated(Forecast.find(filter))
+          .limit(Number(limit))
+          .skip((Number(page) - 1) * Number(limit));
+        res.json({ success: true, data: forecasts, pagination: { total, page: Number(page), limit: Number(limit) } });
+        return;
+      }
+
+      // FY view: attach each forecast's figures for the FY (incl. carry-over) and
+      // drop carry-over candidates that turn out to have nothing carried in.
+      const all = await populated(Forecast.find(filter));
+      const inFy = all
+        .map((f: any) => ({ ...f, fyView: buildForecastFyView(f, fyKey) }))
+        .filter((f) => belongsToFy(f, f.fyView));
+      const start = (Number(page) - 1) * Number(limit);
 
       res.json({
         success: true,
-        data: forecasts,
-        pagination: { total, page: Number(page), limit: Number(limit) },
+        data: inFy.slice(start, start + Number(limit)),
+        pagination: { total: inFy.length, page: Number(page), limit: Number(limit) },
       });
     } catch (error) {
       next(error);

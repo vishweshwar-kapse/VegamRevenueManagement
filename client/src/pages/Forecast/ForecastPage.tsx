@@ -192,14 +192,17 @@ export default function ForecastPage() {
     }
   };
 
-  // Signed / projected reflect actual PO-confirmed amounts (not whole-forecast
-  // status buckets) so partial PO signing is visible immediately.
-  const total = forecasts.reduce((s, f) => s + f.totalValue, 0);
-  const signed = forecasts.reduce((s, f) => s + (f.signedValue || 0), 0);
+  // Signed / projected reflect actual PO-confirmed amounts within the selected FY.
+  // Unsigned amounts from ended FYs carry over into the current FY (fyView).
+  const total = forecasts.reduce((s, f) => s + (f.fyView ? f.fyView.planned + f.fyView.carriedIn : f.totalValue), 0);
+  const signed = forecasts.reduce((s, f) => s + (f.fyView?.signed ?? (f.signedValue || 0)), 0);
   const projected = forecasts.reduce(
-    (s, f) => s + (f.projectedValue ?? Math.max(f.totalValue - (f.signedValue || 0), 0)),
+    (s, f) => s + (f.fyView?.projected ?? f.projectedValue ?? Math.max(f.totalValue - (f.signedValue || 0), 0)),
     0
   );
+  const carriedIn = forecasts.reduce((s, f) => s + (f.fyView?.carriedIn || 0), 0);
+  const carriedOut = forecasts.reduce((s, f) => s + (f.fyView?.carriedOut || 0), 0);
+  const carriedOutTo = forecasts.find((f) => f.fyView?.carriedOutTo)?.fyView?.carriedOutTo;
 
   const columns = [
     {
@@ -269,9 +272,10 @@ export default function ForecastPage() {
       width: 150,
       align: 'right' as const,
       render: (_: unknown, r: Forecast) => {
-        const signedVal = r.signedValue || 0;
-        const pending = r.projectedValue ?? Math.max(r.totalValue - signedVal, 0);
-        const fullySigned = r.totalValue > 0 && signedVal >= r.totalValue;
+        const v = r.fyView;
+        const signedVal = v ? v.signed : (r.signedValue || 0);
+        const pending = v ? v.projected : (r.projectedValue ?? Math.max(r.totalValue - signedVal, 0));
+        const fullySigned = r.totalValue > 0 && (r.signedValue || 0) >= r.totalValue;
         return (
           <div>
             <Text style={{ fontSize: FONT_SIZE.sm, color: COLORS.success }}>
@@ -280,6 +284,16 @@ export default function ForecastPage() {
             <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
               {fullySigned ? 'Fully signed' : `${fmt(pending, r.currency)} pending`}
             </Text>
+            {!!v?.carriedIn && (
+              <Text style={{ display: 'block', fontSize: FONT_SIZE.xs, color: COLORS.purple }}>
+                incl. {fmt(v.carriedIn, r.currency)} carried in from {v.carriedInFrom.join(', ')}
+              </Text>
+            )}
+            {!!v?.carriedOut && (
+              <Text type="warning" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
+                {fmt(v.carriedOut, r.currency)} carried to {v.carriedOutTo}
+              </Text>
+            )}
           </div>
         );
       },
@@ -352,7 +366,13 @@ export default function ForecastPage() {
         {[
           { label: 'Total Forecast', value: total,     color: COLORS.primary },
           { label: 'Signed',         value: signed,    color: COLORS.success },
-          { label: 'Projected',      value: projected, color: COLORS.purple },
+          {
+            label: 'Projected', value: projected, color: COLORS.purple,
+            note: [
+              carriedIn ? `incl. ${fmt(carriedIn)} carried in from earlier FYs` : '',
+              carriedOut ? `${fmt(carriedOut)} unsigned, carried to ${carriedOutTo}` : '',
+            ].filter(Boolean).join(' · '),
+          },
         ].map((item) => (
           <Col xs={8} key={item.label}>
             <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
@@ -362,6 +382,9 @@ export default function ForecastPage() {
                 formatter={(v) => fmt(Number(v))}
                 valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
               />
+              {'note' in item && item.note && (
+                <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>{item.note}</Text>
+              )}
             </Card>
           </Col>
         ))}

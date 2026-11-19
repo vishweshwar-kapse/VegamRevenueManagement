@@ -53,7 +53,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
 
   // POs available to invoice for the selected customer (open/partial with value left).
   const { data: posData } = useQuery({
-    queryKey: ['pos-for-invoice', selectedCustomerId],
+    queryKey: ['pos', 'for-invoice', selectedCustomerId],
     queryFn: () => posApi.list({ customerId: selectedCustomerId, limit: 200 }),
     enabled: open && !!selectedCustomerId,
   });

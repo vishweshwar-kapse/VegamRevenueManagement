@@ -63,7 +63,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
 
   // SOWs available to link — only those of the selected customer.
   const { data: sowsData } = useQuery({
-    queryKey: ['sows-for-po', selectedCustomerId],
+    queryKey: ['sows', 'for-po', selectedCustomerId],
     queryFn: () => sowsApi.list({ customerId: selectedCustomerId, limit: 200 }),
     enabled: open && !!selectedCustomerId,
   });

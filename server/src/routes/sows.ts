@@ -10,6 +10,7 @@ import { protect, authorize, AuthRequest } from '../middleware/auth';
 import { uploadSOW } from '../middleware/upload';
 import { generateForecastId, generateSOWId } from '../utils/idGenerator';
 import { recomputeSignedState } from '../services/poCascade';
+import { FY_PATTERN, fyDateRangeUTC } from '../utils/fiscalYear';
 
 const router = Router();
 router.use(protect);
@@ -66,16 +67,26 @@ router.get(
     query('status').optional().isIn(['draft', 'submitted', 'linked', 'partially_accepted', 'accepted', 'closed', 'archived']),
     query('customerId').optional().isMongoId(),
     query('plantId').optional().isMongoId(),
+    query('fy').optional().matches(FY_PATTERN).withMessage('FY must look like FY26-27'),
     query('page').optional().isInt({ min: 1 }),
     query('limit').optional().isInt({ min: 1, max: 200 }),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const { status, customerId, plantId, page = 1, limit = 50 } = req.query;
+      const { status, customerId, plantId, fy, page = 1, limit = 50 } = req.query;
       const filter: Record<string, unknown> = { isActive: true };
       if (status) filter.status = status;
       if (customerId) filter.customerId = customerId;
       if (plantId) filter.plantId = plantId;
+      if (fy && FY_PATTERN.test(String(fy))) {
+        // An SOW belongs to every FY it delivers in: any milestone delivery date in the
+        // FY, or a start–end period that overlaps it.
+        const { start, end } = fyDateRangeUTC(String(fy));
+        filter.$or = [
+          { 'milestones.deliveryDate': { $gte: start, $lt: end } },
+          { startDate: { $lt: end }, endDate: { $gte: start } },
+        ];
+      }
 
       if (req.user && isForecastUser(req.user.role) && req.user.role !== 'finance_admin') {
         const user = await User.findById(req.user._id).lean();
