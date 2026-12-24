@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import Forecast from '../models/Forecast';
 
 const connectDB = async (): Promise<void> => {
   const uri = process.env.MONGODB_URI;
@@ -12,6 +13,14 @@ const connectDB = async (): Promise<void> => {
   try {
     const conn = await mongoose.connect(uri);
     console.log(`✅ MongoDB connected: ${conn.connection.host}`);
+    await Forecast.updateMany(
+      { status: 'partial_sow_partial_projected' },
+      { $set: { status: 'fc_partial_projected_signed' } },
+    );
+    await Forecast.updateMany(
+      { status: 'partial_sow_partial_closed' },
+      { $set: { status: 'forecast_signed' } },
+    );
   } catch (error) {
     console.error('❌ MongoDB connection error:', error);
     process.exit(1);

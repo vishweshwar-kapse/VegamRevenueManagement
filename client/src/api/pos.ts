@@ -4,6 +4,10 @@ import { PO, POStatus, ApiResponse } from '@/types';
 export interface POAllocationPayload {
   sowId: string;
   amount: number;
+  milestoneAllocations?: {
+    sowMilestoneId: string;
+    amount: number;
+  }[];
 }
 
 export interface CreatePOPayload {

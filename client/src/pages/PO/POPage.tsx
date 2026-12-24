@@ -24,6 +24,7 @@ import {
   exportPos, payloadToFailedRow,
 } from '@/utils/poBulk';
 import POFormDrawer from './POFormDrawer';
+import { CurrencyAmounts, CurrencyTotal, sumByCurrency } from '@/components/CurrencyTotals/CurrencyTotals';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -68,6 +69,7 @@ export default function POPage() {
       qc.invalidateQueries({ queryKey: ['pos'] });
       qc.invalidateQueries({ queryKey: ['sows'] });
       qc.invalidateQueries({ queryKey: ['forecasts'] });
+      qc.invalidateQueries({ queryKey: ['forecast-milestone-breakdown'] });
     },
     onError: () => message.error('Failed to remove PO'),
   });
@@ -140,6 +142,7 @@ export default function POPage() {
         qc.invalidateQueries({ queryKey: ['pos'] });
         qc.invalidateQueries({ queryKey: ['sows'] });
         qc.invalidateQueries({ queryKey: ['forecasts'] });
+        qc.invalidateQueries({ queryKey: ['forecast-milestone-breakdown'] });
       }
 
       const allFailed = [...failed, ...serverFailed];
@@ -172,7 +175,8 @@ export default function POPage() {
     }
   };
 
-  const totalValue = pos.reduce((sum, p) => sum + (p.poValue || 0), 0);
+  // Kept apart per currency: amounts are never converted for display.
+  const totalValue: CurrencyTotal[] = sumByCurrency(pos, (p) => p.currency, (p) => p.poValue || 0);
   const open = pos.filter((p) => p.status === 'open').length;
   const partial = pos.filter((p) => p.status === 'partial').length;
 
@@ -203,13 +207,35 @@ export default function POPage() {
       },
     },
     {
-      title: 'Linked SOWs',
+      title: 'Linked SoWs / Forecasts',
       key: 'sows',
-      width: 110,
-      align: 'center' as const,
-      render: (_: unknown, r: PO) => (
-        <Tag icon={<FileTextOutlined />}>{r.allocations?.length || 0}</Tag>
-      ),
+      width: 250,
+      render: (_: unknown, r: PO) => {
+        const linkedSows = (r.linkedSOWIds || [])
+          .filter((linkedSOW): linkedSOW is SOW => typeof linkedSOW !== 'string');
+        const sowIds = linkedSows.map((linkedSOW) => linkedSOW.sowId).filter(Boolean);
+        const forecastIds = Array.from(new Set(linkedSows.flatMap((linkedSOW) => {
+          const forecast = linkedSOW.forecastId;
+          return forecast && typeof forecast !== 'string' ? [forecast.forecastId] : [];
+        })));
+
+        return (
+          <Space direction="vertical" size={2}>
+            <Space wrap size={[4, 4]}>
+              <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>SoW</Text>
+              {sowIds.length
+                ? sowIds.map((id) => <Tag key={id} icon={<FileTextOutlined />}>{id}</Tag>)
+                : <Text type="secondary">—</Text>}
+            </Space>
+            <Space wrap size={[4, 4]}>
+              <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>Forecast</Text>
+              {forecastIds.length
+                ? forecastIds.map((id) => <Tag key={id} color="blue">{id}</Tag>)
+                : <Text type="secondary">—</Text>}
+            </Space>
+          </Space>
+        );
+      },
     },
     {
       title: 'PO Value',
@@ -287,18 +313,24 @@ export default function POPage() {
       {/* Summary strip */}
       <Row gutter={[10, 10]} style={{ marginBottom: 16 }}>
         {[
-          { label: 'Total PO Value', value: totalValue, color: COLORS.primary, isCurrency: true },
+          { label: 'Total PO Value', value: totalValue as number | CurrencyTotal[], color: COLORS.primary },
           { label: 'Open',           value: open,       color: COLORS.success },
           { label: 'Partial',        value: partial,    color: COLORS.purple },
         ].map((item) => (
           <Col xs={8} key={item.label}>
             <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
-              <Statistic
-                title={<span style={{ fontSize: FONT_SIZE.xs }}>{item.label}</span>}
-                value={item.value}
-                formatter={item.isCurrency ? (v) => fmt(Number(v)) : undefined}
-                valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
-              />
+              {Array.isArray(item.value) ? (
+                <>
+                  <div style={{ fontSize: FONT_SIZE.xs, color: 'rgba(0,0,0,0.45)', marginBottom: 4 }}>{item.label}</div>
+                  <CurrencyAmounts totals={item.value} color={item.color} fontSize={isMobile ? FONT_SIZE.lg : FONT_SIZE.xl} />
+                </>
+              ) : (
+                <Statistic
+                  title={<span style={{ fontSize: FONT_SIZE.xs }}>{item.label}</span>}
+                  value={item.value}
+                  valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
+                />
+              )}
             </Card>
           </Col>
         ))}
@@ -357,7 +389,7 @@ export default function POPage() {
           loading={isLoading}
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} POs` }}
           size="small"
-          scroll={{ x: 920 }}
+          scroll={{ x: 1060 }}
           locale={{ emptyText: 'No purchase orders found. Register your first PO.' }}
         />
       </Card>

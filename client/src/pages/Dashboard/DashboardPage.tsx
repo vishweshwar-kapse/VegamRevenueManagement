@@ -1,18 +1,16 @@
 import { useState } from 'react';
-import { Row, Col, Card, Statistic, Tag, Typography, List, Badge, Space, Divider, Grid, Select, Skeleton } from 'antd';
+import { Row, Col, Card, Typography, List, Badge, Space, Grid, Select, Skeleton, Alert } from 'antd';
 import {
   ExclamationCircleOutlined,
   ClockCircleOutlined,
   WarningOutlined,
-  FileTextOutlined,
-  ShoppingCartOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { useCanViewCashflow } from '@/store/authStore';
 import { dashboardApi } from '@/api/forecasts';
 import { DashboardSummary } from '@/types';
 import { fmt } from '@/utils/format';
+import CashflowOutlookCard from './CashflowOutlookCard';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -27,6 +25,13 @@ function getFYOptions(): string[] {
     return `FY${String(s).slice(-2)}-${String(s + 1).slice(-2)}`;
   });
 }
+
+function getFYDateRangeLabel(fy: string): string {
+  const startYY = Number.parseInt(fy.replace('FY', '').split('-')[0], 10);
+  const startYear = startYY < 50 ? 2000 + startYY : 1900 + startYY;
+  return `01 Apr ${startYear} – 31 Mar ${startYear + 1}`;
+}
+
 const FY_OPTIONS = getFYOptions();
 const CURRENT_FY = FY_OPTIONS[1];
 
@@ -41,21 +46,37 @@ const alertBadgeColor = (s: string) =>
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const canViewCashflow = useCanViewCashflow();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
 
   const [fy, setFy] = useState(CURRENT_FY);
+  const [displayCurrency, setDisplayCurrency] = useState<string | undefined>(
+    () => localStorage.getItem('dashboard-currency') || undefined,
+  );
+  const chooseCurrency = (value: string) => {
+    setDisplayCurrency(value);
+    localStorage.setItem('dashboard-currency', value);
+  };
 
   const { data, isLoading } = useQuery({
-    queryKey: ['dashboard-summary', fy],
-    queryFn: () => dashboardApi.summary(fy),
+    queryKey: ['dashboard-summary', fy, displayCurrency],
+    queryFn: () => dashboardApi.summary(fy, displayCurrency),
+    placeholderData: (previous) => previous,
   });
 
   const summary: DashboardSummary | null = (data?.data as any)?.data || null;
   const forecast = summary?.forecast;
-  const currency = summary?.currency || 'USD';
-  const kpiSpan = { xs: 12, sm: 8, md: 8, lg: 4 };
+  const currency = summary?.currency || displayCurrency || 'USD';
+  const conversion = summary?.conversion;
+  const counts = summary?.tileCounts;
+  // Overdue invoices recognized in this FY but due in another one are in neither
+  // invoice tile's total, so both tiles point them out.
+  const overdueOtherFyNote = counts?.overdueOtherFyInvoices ? (
+    <div style={{ fontSize: 10, color: '#d46b08', marginTop: 4, borderTop: '1px dashed #ffd591', paddingTop: 4 }}>
+      Not included: {counts.overdueOtherFyInvoices} overdue invoice{counts.overdueOtherFyInvoices === 1 ? '' : 's'} due in another FY · {currency} {fmt(summary?.overdueOtherFy || 0)}
+    </div>
+  ) : null;
+  const countLabel = (n: number | undefined, noun: string) => `${n ?? 0} ${noun}${n === 1 ? '' : 's'}`;
 
   return (
     <div>
@@ -67,96 +88,123 @@ export default function DashboardPage() {
             Commercial Operations Overview · {fy} · {currency}
           </Text>
         </div>
-        <Select
-          value={fy}
-          onChange={setFy}
-          size="small"
-          style={{ width: 110 }}
-          options={FY_OPTIONS.map((f) => ({ value: f, label: f }))}
-        />
+        <Space size={8} wrap style={{ justifyContent: 'flex-end' }}>
+          {!isMobile && <Text type="secondary" style={{ fontSize: 12 }}>Display year</Text>}
+          <Select
+            value={fy}
+            onChange={setFy}
+            size="small"
+            style={{ width: 110 }}
+            options={FY_OPTIONS.map((f) => ({ value: f, label: f }))}
+          />
+          {!isMobile && <Text type="secondary" style={{ fontSize: 12 }}>Display currency</Text>}
+          <Select
+            value={currency}
+            onChange={chooseCurrency}
+            size="small"
+            style={{ width: 90 }}
+            options={(summary?.currencies || [currency]).map((c) => ({ value: c, label: c }))}
+          />
+        </Space>
       </div>
+
+      {!isLoading && !!conversion?.missing.length && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`Some amounts are left out: no conversion rate is maintained for ${conversion.missing.join(', ')}.`}
+          description="Maintain the rates in Administration → Currency Conversion Rates to include them."
+        />
+      )}
+      {!isLoading && !!conversion?.estimated.length && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="Some amounts are estimated: rates are not yet maintained for those months, so the latest available rate is used."
+          description={<ul style={{ margin: 0, paddingLeft: 18 }}>{conversion.estimated.map((e) => <li key={e}>{e}</li>)}</ul>}
+        />
+      )}
 
       {isLoading ? (
         <Skeleton active paragraph={{ rows: 8 }} />
       ) : (
         <>
-          {/* ── KPI Strip ──────────────────────────────────────────────── */}
-          <Row gutter={[10, 10]} style={{ marginBottom: isMobile ? 12 : 20 }}>
-            <Col {...kpiSpan}>
-              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/invoices')}
-                styles={{ body: { padding: isMobile ? '10px 12px' : '16px 20px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Invoiced</div>
-                <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#1677ff' }}>
-                  {currency} {fmt(summary?.revenueInvoiced || 0)}
-                </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{fy} · Issued</div>
-              </Card>
-            </Col>
-
-            <Col {...kpiSpan}>
-              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/payments')}
-                styles={{ body: { padding: isMobile ? '10px 12px' : '16px 20px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Realized</div>
-                <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#52c41a' }}>
-                  {currency} {fmt(summary?.revenueRealized || 0)}
-                </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{fy} · Bank receipts</div>
-              </Card>
-            </Col>
-
-            <Col {...kpiSpan}>
+          {/* ── FY KPIs: all five tiles cover the selected FY ─────────────── */}
+          <div style={{
+            border: '1px solid #d6e4ff',
+            borderRadius: 8,
+            background: '#f7f9ff',
+            padding: isMobile ? 10 : 14,
+            marginBottom: isMobile ? 12 : 20,
+          }}>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+              <Text strong style={{ fontSize: isMobile ? 13 : 15, color: '#1d39c4' }}>Revenue Summary · {fy}</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {getFYDateRangeLabel(fy)} · All amounts in {currency}
+              </Text>
+            </div>
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: `repeat(${screens.lg ? 5 : isMobile ? 2 : 3}, minmax(0, 1fr))`,
+              gap: 10,
+            }}>
               <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/forecast')}
-                styles={{ body: { padding: isMobile ? '10px 12px' : '16px 20px' } }}>
+                styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
                 <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Outlook</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#722ed1' }}>
                   {currency} {fmt(forecast?.totalForecastValue || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{fy} · Total Forecast</div>
+                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.forecasts, 'forecast')}</div>
               </Card>
-            </Col>
-
-            <Col {...kpiSpan}>
+              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/forecast')}
+                styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Recognized (PO)</div>
+                <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#1677ff' }}>
+                  {currency} {fmt(summary?.revenueForFY || 0)}
+                </div>
+                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.pos, 'PO')}</div>
+              </Card>
               <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/payments')}
-                styles={{ body: { padding: isMobile ? '10px 12px' : '16px 20px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Outstanding</div>
+                styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Outstanding (Invoiced, excl. Overdue)</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#fa8c16' }}>
                   {currency} {fmt(summary?.outstandingReceivables || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>Live · Unpaid invoices</div>
+                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.outstandingInvoices, 'invoice')}</div>
+                {overdueOtherFyNote}
               </Card>
-            </Col>
-
-            <Col {...kpiSpan}>
               <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/invoices?status=overdue')}
-                styles={{ body: { padding: isMobile ? '10px 12px' : '16px 20px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Overdue</div>
+                styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Overdue (Realization Delay)</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#ff4d4f' }}>
                   {currency} {fmt(summary?.overdueReceivables || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>Live · Past due date</div>
+                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.overdueInvoices, 'invoice')}</div>
+                {overdueOtherFyNote}
               </Card>
-            </Col>
+              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/payments')}
+                styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Realized</div>
+                <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#52c41a' }}>
+                  {currency} {fmt(summary?.revenueRealized || 0)}
+                </div>
+                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.realizedInvoices, 'invoice')}</div>
+              </Card>
+            </div>
+          </div>
 
-            {canViewCashflow && (
-              <Col {...kpiSpan}>
-                <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/cashflow')}
-                  style={{ borderLeft: '4px solid #52c41a' }}
-                  styles={{ body: { padding: isMobile ? '10px 12px' : '16px 20px' } }}>
-                  <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Cash Runway</div>
-                  <Tag color="success" style={{ fontSize: isMobile ? 11 : 13, padding: '2px 8px' }}>
-                    Coming soon
-                  </Tag>
-                  <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 4 }}>Future liquidity</div>
-                </Card>
-              </Col>
-            )}
-          </Row>
+          {/* ── Cashflow outlook: chosen months, independent of the FY ─────── */}
+          <CashflowOutlookCard
+            currency={currency}
+            isMobile={isMobile}
+          />
 
           {/* ── Body ───────────────────────────────────────────────────── */}
           <Row gutter={[10, 10]}>
 
-            {/* Left / main column */}
-            <Col xs={24} lg={16}>
+            <Col xs={24}>
 
               {/* Action Required */}
               <Card
@@ -168,7 +216,6 @@ export default function DashboardPage() {
                     <Badge count={summary?.alerts?.length || 0} style={{ backgroundColor: '#ff4d4f' }} />
                   </Space>
                 }
-                style={{ marginBottom: 10 }}
               >
                 {!summary?.alerts?.length ? (
                   <Text type="secondary" style={{ fontSize: 13 }}>No actions required — all clear.</Text>
@@ -193,104 +240,6 @@ export default function DashboardPage() {
                 )}
               </Card>
 
-              {/* Forecast Snapshot */}
-              <Card
-                size="small"
-                title={
-                  <Space>
-                    <span style={{ fontSize: isMobile ? 13 : 14 }}>Forecast Snapshot</span>
-                    <Tag color="blue">{fy}</Tag>
-                  </Space>
-                }
-                extra={<a onClick={() => navigate('/forecast')} style={{ fontSize: 12 }}>View all →</a>}
-              >
-                <Row gutter={[12, 12]}>
-                  {[
-                    { label: 'Total Forecast', value: forecast?.totalForecastValue || 0, color: undefined,   fmtFn: (v: number) => `${currency} ${fmt(v)}` },
-                    { label: 'Signed',         value: forecast?.signedValue || 0,        color: '#52c41a',   fmtFn: (v: number) => `${currency} ${fmt(v)}` },
-                    { label: 'Projected',      value: forecast?.projectedValue || 0,     color: '#1677ff',   fmtFn: (v: number) => `${currency} ${fmt(v)}` },
-                    { label: 'Conversion',     value: forecast?.conversionRate || 0,     color: '#722ed1',   fmtFn: (v: number) => `${v}%` },
-                  ].map((item) => (
-                    <Col xs={12} sm={6} key={item.label}>
-                      <Statistic
-                        title={<span style={{ fontSize: 11 }}>{item.label}</span>}
-                        value={item.value}
-                        formatter={(v) => item.fmtFn(Number(v))}
-                        valueStyle={{ fontSize: isMobile ? 15 : 18, color: item.color }}
-                      />
-                    </Col>
-                  ))}
-                </Row>
-                {forecast && (
-                  <>
-                    <Divider style={{ margin: '12px 0 8px' }} />
-                    <Row gutter={[12, 4]}>
-                      {(['q1', 'q2', 'q3', 'q4'] as const).map((q) => (
-                        <Col xs={6} key={q}>
-                          <Text type="secondary" style={{ fontSize: 10, display: 'block' }}>{q.toUpperCase()}</Text>
-                          <Text strong style={{ fontSize: 13 }}>
-                            {currency} {fmt(forecast.quarterly?.[q] || 0)}
-                          </Text>
-                        </Col>
-                      ))}
-                    </Row>
-                  </>
-                )}
-              </Card>
-            </Col>
-
-            {/* Right column */}
-            <Col xs={24} lg={8}>
-
-              {/* Commercial Snapshot */}
-              <Card size="small" title={<span style={{ fontSize: isMobile ? 13 : 14 }}>Commercial Snapshot</span>} style={{ marginBottom: 10 }}>
-                <Row gutter={[10, 10]}>
-                  <Col span={12}>
-                    <Card size="small" hoverable onClick={() => navigate('/sow')}
-                      style={{ textAlign: 'center', cursor: 'pointer' }}>
-                      <FileTextOutlined style={{ fontSize: 20, color: '#1677ff', marginBottom: 4 }} />
-                      <div style={{ fontSize: 24, fontWeight: 700 }}>{summary?.openSOWs || 0}</div>
-                      <Text type="secondary" style={{ fontSize: 11 }}>Open SOWs</Text>
-                    </Card>
-                  </Col>
-                  <Col span={12}>
-                    <Card size="small" hoverable onClick={() => navigate('/po')}
-                      style={{ textAlign: 'center', cursor: 'pointer' }}>
-                      <ShoppingCartOutlined style={{ fontSize: 20, color: '#722ed1', marginBottom: 4 }} />
-                      <div style={{ fontSize: 24, fontWeight: 700 }}>{summary?.openPOs || 0}</div>
-                      <Text type="secondary" style={{ fontSize: 11 }}>Open POs</Text>
-                    </Card>
-                  </Col>
-                </Row>
-              </Card>
-
-              {/* Forecast by site count */}
-              <Card
-                size="small"
-                title={<span style={{ fontSize: isMobile ? 13 : 14 }}>Forecast Coverage</span>}
-              >
-                <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 13 }}>Active sites with forecasts</Text>
-                    <Text strong style={{ fontSize: 13, color: '#1677ff' }}>{forecast?.activeSites || 0}</Text>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 13 }}>Customers covered</Text>
-                    <Text strong style={{ fontSize: 13, color: '#1677ff' }}>{forecast?.activeCustomers || 0}</Text>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 13 }}>Forecast entries</Text>
-                    <Text strong style={{ fontSize: 13, color: '#1677ff' }}>{forecast?.forecastCount || 0}</Text>
-                  </div>
-                  <Divider style={{ margin: '4px 0' }} />
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <Text strong style={{ fontSize: 13 }}>Conversion Rate</Text>
-                    <Text strong style={{ fontSize: 13, color: forecast?.conversionRate ? '#52c41a' : '#bfbfbf' }}>
-                      {forecast?.conversionRate || 0}%
-                    </Text>
-                  </div>
-                </Space>
-              </Card>
             </Col>
           </Row>
         </>

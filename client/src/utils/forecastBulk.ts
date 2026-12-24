@@ -1,6 +1,7 @@
 import type ExcelJS from 'exceljs';
 import { Entity, Customer, CustomerPlant, Forecast, ForecastStatus } from '@/types';
 import { CreateForecastPayload } from '@/api/forecasts';
+import { cellToString, parseDate } from './excelBulk';
 
 // ExcelJS (~900 kB) is loaded on demand so it stays out of the page chunk and
 // is only fetched when a bulk action actually runs.
@@ -20,8 +21,10 @@ export const TEMPLATE_HEADERS = [
   'Entity Code',
   'Customer Code',
   'Site Code',
+  'Forecast Title',
   'Description',
-  'Primary FY',
+  'Forecast Date',
+  'Revenue FY',
   'Status',
   'Q1 Amount',
   'Q2 Amount',
@@ -34,14 +37,16 @@ const COL = {
   entityCode: 1,
   customerCode: 2,
   siteCode: 3,
-  description: 4,
-  fy: 5,
-  status: 6,
-  q1: 7,
-  q2: 8,
-  q3: 9,
-  q4: 10,
-  notes: 11,
+  title: 4,
+  description: 5,
+  forecastDate: 6,
+  fy: 7,
+  status: 8,
+  q1: 9,
+  q2: 10,
+  q3: 11,
+  q4: 12,
+  notes: 13,
 } as const;
 
 const SHEET_NAME = 'Forecasts';
@@ -67,8 +72,8 @@ export interface ParsedResult {
 
 const STATUS_LABELS: Record<ForecastStatus, string> = {
   forecast_projected: 'Forecast Projected',
-  partial_sow_partial_projected: 'Partial SoW/Partial Projected',
-  partial_sow_partial_closed: 'Partial SoW/Partial Closed',
+  fc_partial_projected_signed: 'FC Partial Projected / Signed',
+  forecast_signed: 'Forecast Signed',
   forecast_cancelled: 'Forecast Cancelled',
 };
 
@@ -79,6 +84,10 @@ const STATUS_BY_INPUT: Record<string, ForecastStatus> = (() => {
     m[code.toLowerCase()] = code;
     m[STATUS_LABELS[code].toLowerCase()] = code;
   });
+  m['partial_sow_partial_projected'] = 'fc_partial_projected_signed';
+  m['partial sow/partial projected'] = 'fc_partial_projected_signed';
+  m['partial_sow_partial_closed'] = 'forecast_signed';
+  m['partial sow/partial closed'] = 'forecast_signed';
   return m;
 })();
 
@@ -96,19 +105,6 @@ export function getFYOptions(): string[] {
 }
 
 // ── Cell readers ─────────────────────────────────────────────────────────────
-
-function cellToString(value: ExcelJS.CellValue): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'object') {
-    // Rich text / formula result / hyperlink shapes
-    const anyVal = value as any;
-    if (Array.isArray(anyVal.richText)) return anyVal.richText.map((r: any) => r.text).join('').trim();
-    if ('text' in anyVal) return String(anyVal.text).trim();
-    if ('result' in anyVal) return String(anyVal.result ?? '').trim();
-    return '';
-  }
-  return String(value).trim();
-}
 
 /** Returns { num } for a valid non-negative number, or { error } describing why not. */
 function parseAmount(value: ExcelJS.CellValue): { num: number } | { error: string } {
@@ -152,7 +148,7 @@ function styleHeaderRow(row: ExcelJS.Row): void {
 
 function setupForecastSheet(ws: ExcelJS.Worksheet): void {
   ws.columns = [
-    { width: 14 }, { width: 16 }, { width: 16 }, { width: 40 }, { width: 12 },
+    { width: 14 }, { width: 16 }, { width: 16 }, { width: 32 }, { width: 40 }, { width: 14 }, { width: 12 },
     { width: 26 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 30 },
   ];
   const header = ws.addRow(TEMPLATE_HEADERS as unknown as string[]);
@@ -218,8 +214,10 @@ async function buildForecastWorkbook(ref: ForecastRefData, dataRows: FailedRow[]
   hint(COL.entityCode, 'Required. Must match an Entity Code on the Reference sheet.');
   hint(COL.customerCode, 'Required. Must match a Customer Code on the Reference sheet.');
   hint(COL.siteCode, 'Required. A Site Code belonging to that customer (see Reference sheet).');
+  hint(COL.title, 'Required. Forecast title.');
   hint(COL.description, 'Required. Free-text description of the forecast.');
-  hint(COL.fy, `Required. Financial year, e.g. ${fyOptions[1]}.`);
+  hint(COL.forecastDate, "Required. Date of the forecast, e.g. 2026-04-15. Sets the forecast's FY.");
+  hint(COL.fy, `Required. Financial year the Q1–Q4 amounts fall in, e.g. ${fyOptions[1]}.`);
   hint(COL.status, 'Optional. Defaults to "Forecast Projected".');
   hint(COL.q1, 'Quarter amount (number ≥ 0). At least one quarter must be > 0.');
 
@@ -278,6 +276,12 @@ export async function parseAndValidate(file: File, ref: ForecastRefData): Promis
   const ws = wb.getWorksheet(SHEET_NAME) ?? wb.worksheets[0];
   if (!ws) throw new Error('The uploaded file has no worksheets.');
 
+  // Columns are read by position, so an older template would be misread.
+  // Reject it up front.
+  if (TEMPLATE_HEADERS.some((h, i) => cellToString(ws.getRow(1).getCell(i + 1).value) !== h)) {
+    throw new Error('The columns in this file do not match the current template. Download the latest template and try again.');
+  }
+
   // Lookup maps (case-insensitive on code).
   const entityByCode = new Map(ref.entities.map((e) => [e.entityCode.toLowerCase(), e]));
   const customerByCode = new Map(ref.customers.map((c) => [c.code.toLowerCase(), c]));
@@ -327,14 +331,24 @@ export async function parseAndValidate(file: File, ref: ForecastRefData): Promis
       }
     }
 
+    // Title
+    const title = get(COL.title);
+    if (!title) errors.push({ col: COL.title, message: 'Forecast Title is required' });
+
     // Description
     const description = get(COL.description);
     if (!description) errors.push({ col: COL.description, message: 'Description is required' });
 
+    // Forecast date
+    const forecastDateResult = parseDate(row.getCell(COL.forecastDate).value);
+    let forecastDate = '';
+    if ('error' in forecastDateResult) errors.push({ col: COL.forecastDate, message: forecastDateResult.error });
+    else forecastDate = forecastDateResult.iso;
+
     // FY
     const fy = get(COL.fy);
-    if (!fy) errors.push({ col: COL.fy, message: 'Primary FY is required' });
-    else if (!FY_PATTERN.test(fy)) errors.push({ col: COL.fy, message: 'Primary FY must look like FY25-26' });
+    if (!fy) errors.push({ col: COL.fy, message: 'Revenue FY is required' });
+    else if (!FY_PATTERN.test(fy)) errors.push({ col: COL.fy, message: 'Revenue FY must look like FY25-26' });
 
     // Status (optional)
     const statusRaw = get(COL.status);
@@ -369,8 +383,9 @@ export async function parseAndValidate(file: File, ref: ForecastRefData): Promis
         entityId: entity!._id,
         customerId: customer!._id,
         plantId: plant!._id,
+        title,
         description,
-        fy,
+        forecastDate,
         status,
         distributions: [{ fy, q1: qVals[0], q2: qVals[1], q3: qVals[2], q4: qVals[3], total }],
         notes: get(COL.notes) || undefined,
@@ -394,14 +409,16 @@ export function payloadToFailedRow(
   const entity = ref.entities.find((e) => e._id === payload.entityId);
   const customer = ref.customers.find((c) => c._id === payload.customerId);
   const plant = ref.plants.find((p) => p._id === payload.plantId);
-  const d = payload.distributions[0];
+  const d = payload.distributions?.[0];
   return {
     values: [
       entity?.entityCode ?? '',
       customer?.code ?? '',
       plant?.plantCode ?? '',
+      payload.title,
       payload.description,
-      payload.fy,
+      payload.forecastDate,
+      d?.fy ?? '',
       payload.status ? STATUS_LABELS[payload.status] : '',
       d?.q1 ?? 0, d?.q2 ?? 0, d?.q3 ?? 0, d?.q4 ?? 0,
       payload.notes ?? '',
@@ -418,7 +435,7 @@ export const buildErrorWorkbook = (ref: ForecastRefData, failed: FailedRow[]): P
 // ── 4. Export current records ───────────────────────────────────────────────────
 
 const EXPORT_HEADERS = [
-  'Forecast ID', 'Entity', 'Customer', 'Site', 'Description', 'Primary FY',
+  'Forecast ID', 'Entity', 'Customer', 'Site', 'Forecast Title', 'Description', 'Forecast Date', 'FY',
   'Status', 'Currency', 'Total Value', 'Signed Value', 'Projected Value',
   'Distributions', 'Owner', 'Created',
 ];
@@ -429,7 +446,7 @@ export async function exportForecasts(forecasts: Forecast[]): Promise<Blob> {
   wb.creator = 'Vegam Revenue Management';
   const ws = wb.addWorksheet('Forecasts');
   ws.columns = [
-    { width: 16 }, { width: 18 }, { width: 24 }, { width: 22 }, { width: 40 }, { width: 12 },
+    { width: 16 }, { width: 18 }, { width: 24 }, { width: 22 }, { width: 32 }, { width: 40 }, { width: 14 }, { width: 12 },
     { width: 22 }, { width: 10 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 30 },
     { width: 18 }, { width: 12 },
   ];
@@ -447,7 +464,9 @@ export async function exportForecasts(forecasts: Forecast[]): Promise<Blob> {
       name(f.entityId, 'name'),
       name(f.customerId, 'name'),
       name(f.plantId, 'plantName'),
+      f.title ?? '',
       f.description,
+      f.forecastDate ? new Date(f.forecastDate).toISOString().slice(0, 10) : '',
       f.fy,
       STATUS_LABELS[f.status] ?? f.status,
       f.currency,

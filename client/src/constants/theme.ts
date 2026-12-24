@@ -28,37 +28,34 @@ import type { ForecastStatus, SOWStatus, POStatus, InvoiceStatus } from '@/types
 
 export const FORECAST_STATUS_COLORS: Record<ForecastStatus, string> = {
   forecast_projected:            'blue',
-  partial_sow_partial_projected: 'gold',
-  partial_sow_partial_closed:    'cyan',
+  fc_partial_projected_signed:   'gold',
+  forecast_signed:               'cyan',
   forecast_cancelled:            'red',
 };
 
 export const FORECAST_STATUS_LABELS: Record<ForecastStatus, string> = {
   forecast_projected:            'Forecast Projected',
-  partial_sow_partial_projected: 'Partial SoW/Partial Projected',
-  partial_sow_partial_closed:    'Partial SoW/Partial Closed',
+  fc_partial_projected_signed:   'FC Partial Projected / Signed',
+  forecast_signed:               'Forecast Signed',
   forecast_cancelled:            'Forecast Cancelled',
 };
 
 export const SOW_STATUS_COLORS: Record<SOWStatus, string> = {
-  draft:              'default',
-  submitted:          'blue',
-  linked:             'cyan',
-  partially_accepted: 'gold',
-  accepted:           'green',
-  closed:             'orange',
-  archived:           'red',
+  draft:     'default',
+  submitted: 'blue',
+  signed:    'green',
+  cancelled: 'red',
 };
 
 export const SOW_STATUS_LABELS: Record<SOWStatus, string> = {
-  draft:              'Draft',
-  submitted:          'Submitted',
-  linked:             'Linked',
-  partially_accepted: 'Partially Accepted',
-  accepted:           'Fully Accepted',
-  closed:             'Closed/Cancelled',
-  archived:           'Archived',
+  draft:     'Draft',
+  submitted: 'Submitted',
+  signed:    'Signed',
+  cancelled: 'Cancelled',
 };
+
+export const SOW_STATUS_OPTIONS = (Object.keys(SOW_STATUS_LABELS) as SOWStatus[])
+  .map((value) => ({ value, label: SOW_STATUS_LABELS[value] }));
 
 export const PO_STATUS_COLORS: Record<POStatus, string> = {
   open:      'blue',

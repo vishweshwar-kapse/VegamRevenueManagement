@@ -11,6 +11,8 @@
 
 import PO from '../models/PO';
 import { IInvoiceLineItem } from '../models/Invoice';
+import mongoose from 'mongoose';
+import { recordStatusChange } from './statusActivity';
 
 type Direction = 'apply' | 'reverse';
 
@@ -20,7 +22,11 @@ function poStatusFor(invoiced: number, effective: number): 'open' | 'partial' | 
   return 'open';
 }
 
-async function adjust(lineItems: IInvoiceLineItem[], direction: Direction): Promise<void> {
+async function adjust(
+  lineItems: IInvoiceLineItem[],
+  direction: Direction,
+  changedBy?: mongoose.Types.ObjectId
+): Promise<void> {
   const sign = direction === 'apply' ? 1 : -1;
 
   for (const item of lineItems) {
@@ -31,6 +37,7 @@ async function adjust(lineItems: IInvoiceLineItem[], direction: Direction): Prom
     const nextInvoiced = Math.max((po.invoicedValue || 0) + sign * item.amount, 0);
     po.invoicedValue = nextInvoiced;
 
+    const previousStatus = po.status;
     const effective = po.effectivePOValue || po.poValue || 0;
     // Never override a manually cancelled PO.
     if (po.status !== 'cancelled') {
@@ -38,15 +45,29 @@ async function adjust(lineItems: IInvoiceLineItem[], direction: Direction): Prom
     }
 
     await po.save();
+    await recordStatusChange({
+      entityType: 'po',
+      entity: po,
+      previousStatus,
+      changedBy,
+      source: 'system',
+      remarks: `Status recalculated after invoice ${direction}`,
+    });
   }
 }
 
 /** Increase each billed PO's invoicedValue and advance its status. */
-export function applyInvoiceDrawdown(lineItems: IInvoiceLineItem[]): Promise<void> {
-  return adjust(lineItems, 'apply');
+export function applyInvoiceDrawdown(
+  lineItems: IInvoiceLineItem[],
+  changedBy?: mongoose.Types.ObjectId
+): Promise<void> {
+  return adjust(lineItems, 'apply', changedBy);
 }
 
 /** Reverse a previously-applied drawdown (invoice cancelled). */
-export function reverseInvoiceDrawdown(lineItems: IInvoiceLineItem[]): Promise<void> {
-  return adjust(lineItems, 'reverse');
+export function reverseInvoiceDrawdown(
+  lineItems: IInvoiceLineItem[],
+  changedBy?: mongoose.Types.ObjectId
+): Promise<void> {
+  return adjust(lineItems, 'reverse', changedBy);
 }

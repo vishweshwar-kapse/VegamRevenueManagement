@@ -1,14 +1,22 @@
 import { useState, useEffect } from 'react';
 import {
-  Drawer, Form, Input, Select, Button, Typography, Divider, Tag,
-  InputNumber, Table, Space, message, Alert, Grid,
+  Drawer, Form, Input, Select, Button, Typography, Divider, Tag, DatePicker,
+  InputNumber, Table, Space, message, Alert, Grid, Popconfirm, Tooltip, Modal,
 } from 'antd';
 import { PlusOutlined, DeleteOutlined } from '@ant-design/icons';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import dayjs, { Dayjs } from 'dayjs';
 import { forecastsApi, CreateForecastPayload } from '@/api/forecasts';
-import { Forecast, Entity, Customer, CustomerPlant, Currency } from '@/types';
+import { sowsApi } from '@/api/sows';
+import { posApi } from '@/api/pos';
+import {
+  Forecast, Entity, Customer, CustomerPlant, Currency, ForecastDistribution,
+  ForecastMilestoneBreakdown, ForecastMilestoneBreakdownItem, ForecastMilestoneStage, SOW,
+} from '@/types';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
+import { realizationAfterRecognitionChange } from '@/utils/creditPeriod';
 import SectionLabel from '@/components/Form/SectionLabel';
+import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE } from '@/constants/theme';
 
 const { Text } = Typography;
@@ -18,44 +26,77 @@ interface Props {
   open: boolean;
   forecast: Forecast | null;
   onClose: () => void;
-  /** Receives the saved forecast's primary FY so the list can switch to it */
-  onSuccess: (savedFy: string) => void;
+  /** Receives the saved forecast's FY so the list can switch to it */
+  onSuccess: (savedFy?: string) => void;
 }
 
-interface DistributionRow {
-  fy: string;
-  q1: number;
-  q2: number;
-  q3: number;
-  q4: number;
+interface RevenueEntryRow {
+  milestoneId?: string;
+  recognitionMonth: Dayjs | null;
+  realizationDate: Dayjs | null;
+  amount: number | null;
 }
 
-function getFYOptions(): string[] {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-  const fyStartYear = month >= 4 ? year : year - 1;
-  return [-1, 0, 1, 2].map((offset) => {
-    const s = fyStartYear + offset;
-    return `FY${String(s).slice(-2)}-${String(s + 1).slice(-2)}`;
-  });
+interface BreakdownDraft {
+  key: string;
+  amount: number;
+  description: string;
+  recognitionMonth: Dayjs | null;
+  realizationMonth: Dayjs | null;
 }
 
-const FY_OPTIONS = getFYOptions();
+function getRecognitionDate(month: Dayjs | null): string | null {
+  if (!month) return null;
+  const lastDay = month.endOf('month');
+  const daysSinceFriday = (lastDay.day() + 2) % 7;
+  return lastDay.subtract(daysSinceFriday, 'day').format('YYYY-MM-DD');
+}
 
-// ── Mobile card for one distribution row ─────────────────────────────────────
+function getRealizationDate(month: Dayjs | null): string | null {
+  return month?.startOf('month').format('YYYY-MM-DD') ?? null;
+}
 
-interface DistCardProps {
-  row: DistributionRow;
+function toRevenueEntryRows(forecast: Forecast): RevenueEntryRow[] {
+  return (forecast.revenueEntries || []).map((entry) => ({
+    milestoneId: entry.milestoneId,
+    recognitionMonth: dayjs(entry.recognitionDate.slice(0, 10)),
+    realizationDate: dayjs(entry.realizationDate.slice(0, 10)).startOf('month'),
+    amount: entry.amount,
+  }));
+}
+
+function getFYQuarter(month: Dayjs | null): { fy: string; quarter: string } | null {
+  if (!month) return null;
+  const year = month.year();
+  const monthNumber = month.month() + 1;
+  const fyStart = monthNumber >= 4 ? year : year - 1;
+  const quarter = Math.floor(((monthNumber + 8) % 12) / 3) + 1;
+  return {
+    fy: `FY${String(fyStart).slice(-2)}-${String(fyStart + 1).slice(-2)}`,
+    quarter: `Q${quarter}`,
+  };
+}
+
+function legacyTotal(distributions: ForecastDistribution[] = []) {
+  return distributions.reduce((sum, d) => sum + d.total, 0);
+}
+
+function getId(value: string | { _id: string }): string {
+  return typeof value === 'string' ? value : value._id;
+}
+
+// ── Mobile card for one revenue entry ────────────────────────────────────────
+
+interface RevenueEntryCardProps {
+  row: RevenueEntryRow;
   index: number;
-  distributions: DistributionRow[];
   currency: Currency;
-  updateDistRow: (index: number, field: keyof DistributionRow, value: number | string) => void;
-  removeFYRow: (index: number) => void;
+  updateEntry: (index: number, field: 'recognitionMonth' | 'realizationDate' | 'amount', value: Dayjs | number | null) => void;
+  removeEntry: (index: number) => void;
 }
 
-function DistributionCard({ row, index, distributions, currency, updateDistRow, removeFYRow }: DistCardProps) {
-  const total = row.q1 + row.q2 + row.q3 + row.q4;
+function RevenueEntryCard({ row, index, currency, updateEntry, removeEntry }: RevenueEntryCardProps) {
+  const period = getFYQuarter(row.recognitionMonth);
   return (
     <div style={{
       background: COLORS.bgSubtle,
@@ -65,39 +106,51 @@ function DistributionCard({ row, index, distributions, currency, updateDistRow, 
       marginBottom: 10,
     }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-        <Select
-          value={row.fy}
-          style={{ width: 130 }}
-          options={FY_OPTIONS.map((fy) => ({
-            value: fy,
-            label: fy,
-            disabled: distributions.some((d, i) => d.fy === fy && i !== index),
-          }))}
-          onChange={(v) => updateDistRow(index, 'fy', v)}
+        <div>
+          <Text strong>{row.milestoneId || 'Number assigned on save'}</Text>
+          <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
+            {period ? `${period.fy} · ${period.quarter}` : 'Select invoice submission month'}
+          </Text>
+        </div>
+        <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeEntry(index)} />
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
+        <div>
+          <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 3 }}>
+            <Text>Recognition</Text>
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block' }}>(Invoice submission month)</Text>
+          </Text>
+          <DatePicker
+            picker="month"
+            value={row.recognitionMonth}
+            format="MMM YYYY"
+            style={{ width: '100%' }}
+            onChange={(value) => updateEntry(index, 'recognitionMonth', value)}
+          />
+        </div>
+        <div>
+          <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 3 }}>
+            <Text>Realization</Text>
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block' }}>(Cash in Bank)</Text>
+          </Text>
+          <DatePicker
+            picker="month"
+            value={row.realizationDate}
+            format="MMM YYYY"
+            style={{ width: '100%' }}
+            onChange={(value) => updateEntry(index, 'realizationDate', value)}
+          />
+        </div>
+      </div>
+      <div>
+        <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 3 }}>Amount ({currency})</Text>
+        <InputNumber
+          value={row.amount}
+          min={0}
+          precision={0}
+          style={{ width: '100%' }}
+          onChange={(value) => updateEntry(index, 'amount', value)}
         />
-        <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeFYRow(index)} />
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-        {(['q1', 'q2', 'q3', 'q4'] as const).map((q) => (
-          <div key={q}>
-            <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 3 }}>
-              {q.toUpperCase()}
-            </Text>
-            <InputNumber
-              value={row[q]}
-              min={0}
-              precision={0}
-              style={{ width: '100%' }}
-              onChange={(v) => updateDistRow(index, q, v ?? 0)}
-            />
-          </div>
-        ))}
-      </div>
-
-      <div style={{ marginTop: 10, textAlign: 'right' }}>
-        <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>Total: </Text>
-        <Text strong style={{ fontSize: FONT_SIZE.md }}>{currency} {total.toLocaleString()}</Text>
       </div>
     </div>
   );
@@ -112,16 +165,56 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
   const isEdit = !!forecast;
 
   const [form] = Form.useForm();
-  const [distributions, setDistributions] = useState<DistributionRow[]>([
-    { fy: FY_OPTIONS[1], q1: 0, q2: 0, q3: 0, q4: 0 },
-  ]);
-
+  const [revenueEntries, setRevenueEntries] = useState<RevenueEntryRow[]>([]);
+  const [editingBreakdown, setEditingBreakdown] = useState<BreakdownDraft | null>(null);
+  const [savingBreakdownKey, setSavingBreakdownKey] = useState<string | null>(null);
+  const [addMilestoneOpen, setAddMilestoneOpen] = useState(false);
+  const [newMilestoneAmount, setNewMilestoneAmount] = useState<number | null>(null);
+  const [newMilestoneRecognitionMonth, setNewMilestoneRecognitionMonth] = useState<Dayjs | null>(null);
+  const [newMilestoneRealizationMonth, setNewMilestoneRealizationMonth] = useState<Dayjs | null>(null);
+  const [newMilestoneSOWId, setNewMilestoneSOWId] = useState<string | undefined>(undefined);
+  const [newMilestoneSOWDescription, setNewMilestoneSOWDescription] = useState('');
+  const [linkSOWByKey, setLinkSOWByKey] = useState<Record<string, string>>({});
+  const { data: breakdownResponse, isLoading: isBreakdownLoading } = useQuery({
+    queryKey: ['forecast-milestone-breakdown', forecast?._id],
+    queryFn: () => forecastsApi.milestoneBreakdown(forecast!._id),
+    enabled: open && !!forecast?._id,
+  });
+  const breakdown = (breakdownResponse?.data as any)?.data as ForecastMilestoneBreakdown | undefined;
+  const forecastCustomerId = forecast
+    ? (typeof forecast.customerId === 'string'
+      ? forecast.customerId
+      : forecast.customerId._id)
+    : undefined;
+  const forecastPlantId = forecast
+    ? (typeof forecast.plantId === 'string'
+      ? forecast.plantId
+      : forecast.plantId._id)
+    : undefined;
+  const { data: linkedSOWsResponse } = useQuery({
+    queryKey: ['sows', 'forecast-milestone-options', forecastCustomerId, forecastPlantId],
+    queryFn: () => sowsApi.list({
+      customerId: forecastCustomerId,
+      plantId: forecastPlantId,
+      limit: 200,
+    }),
+    enabled: open && !!forecastCustomerId && !!forecastPlantId,
+  });
+  const validSOWs = ((linkedSOWsResponse?.data as any)?.data as SOW[] | undefined || [])
+    .filter((sow) => {
+      if (!forecast) return false;
+      const linkedForecastId = typeof sow.forecastId === 'string'
+        ? sow.forecastId
+        : sow.forecastId?._id;
+      return !linkedForecastId || linkedForecastId === forecast._id;
+    });
   const {
     entities, defaultEntity,
     customers, plants,
     selectedCustomerId, setSelectedCustomerId,
     selectedPlantId, setSelectedPlantId,
     currency, setCurrency,
+    creditPeriodDays,
     resetSelectors,
   } = useFormSelectors({ open });
 
@@ -148,26 +241,22 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
       setSelectedCustomerId(cId);
       setSelectedPlantId(pId);
       setCurrency(forecast.currency);
-      setDistributions(
-        forecast.distributions.map((d) => ({
-          fy: d.fy, q1: d.q1, q2: d.q2, q3: d.q3, q4: d.q4,
-        }))
-      );
+      setRevenueEntries(toRevenueEntryRows(forecast));
       form.setFieldsValue({
         entityId: eId,
         customerId: cId,
         plantId: pId,
+        title: forecast.title,
         description: forecast.description,
-        fy: forecast.fy,
+        forecastDate: forecast.forecastDate ? dayjs(forecast.forecastDate) : null,
         status: forecast.status,
         notes: forecast.notes,
         projection: forecast.projection,
       });
     } else if (open && !forecast) {
       form.resetFields();
-      form.setFieldsValue({ fy: FY_OPTIONS[1] });
       resetSelectors();
-      setDistributions([{ fy: FY_OPTIONS[1], q1: 0, q2: 0, q3: 0, q4: 0 }]);
+      setRevenueEntries([]);
     }
   }, [open, forecast, form]);
 
@@ -176,11 +265,11 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
       isEdit
         ? forecastsApi.update(forecast!._id, payload)
         : forecastsApi.create(payload),
-    onSuccess: (_, payload) => {
+    onSuccess: (response) => {
       message.success(isEdit ? 'Forecast updated' : 'Forecast created');
       qc.invalidateQueries({ queryKey: ['forecasts'] });
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
-      onSuccess(payload.fy);
+      onSuccess(response.data.data?.fy);
     },
     onError: (err: any) => {
       const data = err?.response?.data;
@@ -188,120 +277,733 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
     },
   });
 
+  const hasRevenueEntries = revenueEntries.length > 0;
+  const scheduleTotal = hasRevenueEntries
+    ? revenueEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0)
+    : isEdit && !forecast?.revenueEntries?.length
+      ? legacyTotal(forecast?.distributions)
+      : 0;
+
   const handleFinish = (values: any) => {
     const projectionNum = Number(values.projection) || 0;
-    if (grandTotal !== projectionNum) {
+    if ((!isEdit || forecast?.revenueEntries?.length) && revenueEntries.length === 0) {
+      message.error('Add at least one dated revenue entry');
+      return;
+    }
+    if (revenueEntries.some((entry) =>
+      !entry.recognitionMonth || !entry.realizationDate || !entry.amount || entry.amount <= 0
+    )) {
+      message.error('Complete the invoice submission month, realization month, and positive amount for every entry');
+      return;
+    }
+    if (hasRevenueEntries && scheduleTotal !== projectionNum) {
       message.error(
-        `Distribution total (${currency} ${grandTotal.toLocaleString()}) must equal the Projection Value (${currency} ${projectionNum.toLocaleString()})`
+        `Revenue entry total (${currency} ${scheduleTotal.toLocaleString()}) must equal the Projection Value (${currency} ${projectionNum.toLocaleString()})`
       );
       return;
     }
-    mutation.mutate({
+    const payload: CreateForecastPayload = {
       entityId: values.entityId,
       customerId: values.customerId,
       plantId: values.plantId,
+      title: values.title,
       description: values.description,
-      fy: values.fy,
+      forecastDate: values.forecastDate.format('YYYY-MM-DD'),
       status: values.status || 'forecast_projected',
-      distributions: distributions.map((d) => ({ ...d, total: d.q1 + d.q2 + d.q3 + d.q4 })),
       notes: values.notes,
       projection: projectionNum,
-    });
+    };
+    if (hasRevenueEntries) {
+      payload.revenueEntries = revenueEntries.map((entry) => ({
+        milestoneId: entry.milestoneId,
+        recognitionDate: getRecognitionDate(entry.recognitionMonth)!,
+        realizationDate: getRealizationDate(entry.realizationDate)!,
+        amount: entry.amount!,
+      }));
+    }
+    mutation.mutate(payload);
   };
 
-  const updateDistRow = (index: number, field: keyof DistributionRow, value: number | string) => {
-    setDistributions((prev) => {
+  const updateEntry = (index: number, field: 'recognitionMonth' | 'realizationDate' | 'amount', value: Dayjs | number | null) => {
+    setRevenueEntries((prev) => {
       const next = [...prev];
       next[index] = { ...next[index], [field]: value };
+      // Realization follows the recognition month plus the credit period, unless set by hand.
+      if (field === 'recognitionMonth') {
+        next[index].realizationDate = realizationAfterRecognitionChange(
+          prev[index].recognitionMonth, value as Dayjs | null, prev[index].realizationDate, creditPeriodDays, 'month',
+        );
+      }
       return next;
     });
   };
 
-  const addFYRow = () => {
-    const usedFYs = distributions.map((d) => d.fy);
-    const nextFY = FY_OPTIONS.find((fy) => !usedFYs.includes(fy));
-    if (!nextFY) {
-      message.warning('No more financial years available to add');
-      return;
-    }
-    setDistributions((prev) => [...prev, { fy: nextFY, q1: 0, q2: 0, q3: 0, q4: 0 }]);
+  const addRevenueEntry = () => {
+    setRevenueEntries((prev) => [
+      ...prev,
+      {
+        milestoneId: undefined,
+        recognitionMonth: null,
+        realizationDate: null,
+        amount: null,
+      },
+    ]);
   };
 
-  const removeFYRow = (index: number) => {
-    if (distributions.length === 1) {
-      message.warning('At least one financial year is required');
-      return;
-    }
-    setDistributions((prev) => prev.filter((_, i) => i !== index));
+  const removeRevenueEntry = (index: number) => {
+    setRevenueEntries((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const grandTotal = distributions.reduce((sum, d) => sum + d.q1 + d.q2 + d.q3 + d.q4, 0);
+  const refreshBreakdownData = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['forecast-milestone-breakdown'] }),
+      qc.invalidateQueries({ queryKey: ['forecasts'] }),
+      qc.invalidateQueries({ queryKey: ['sows'] }),
+      qc.invalidateQueries({ queryKey: ['pos'] }),
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] }),
+    ]);
+  };
 
-  // Amount of this forecast that has entered "signed" state — i.e. confirmed by a
-  // Purchase Order via the linked SOWs (PO → SOW → Forecast cascade). Forecast-level
-  // total maintained server-side; shown as an indicator row on existing forecasts.
-  const signedValue = forecast?.signedValue ?? 0;
+  const linkBreakdownMilestoneToSOW = async (row: ForecastMilestoneBreakdownItem) => {
+    if (!forecast) return;
+    const sowId = linkSOWByKey[row.key];
+    if (!sowId) {
+      message.error('Select a SoW first');
+      return;
+    }
+    if (!row.recognitionDate || !row.realizationDate) {
+      message.error('The forecast milestone is missing dates');
+      return;
+    }
+
+    setSavingBreakdownKey(row.key);
+    try {
+      const sowResponse = await sowsApi.getById(sowId);
+      const sow = sowResponse.data.data;
+      if (!sow) throw new Error('SoW was not found');
+
+      const alreadyLinked = sow.milestones.some(
+        (milestone) => milestone.forecastMilestoneId === row.forecastMilestoneId
+      );
+      if (alreadyLinked) throw new Error('This forecast milestone is already linked to this SoW');
+
+      const milestones = [
+        ...sow.milestones.map((milestone) => ({
+          _id: milestone._id,
+          milestoneNo: milestone.milestoneNo,
+          forecastMilestoneId: milestone.forecastMilestoneId,
+          description: milestone.description,
+          amount: milestone.amount,
+          recognitionDate: milestone.recognitionDate?.slice(0, 10)
+            || milestone.deliveryDate?.slice(0, 10)
+            || getRecognitionDate(dayjs(row.recognitionDate))!,
+          realizationDate: milestone.realizationDate?.slice(0, 10)
+            || getRealizationDate(dayjs(row.realizationDate))!,
+        })),
+        {
+          forecastMilestoneId: row.forecastMilestoneId,
+          description: row.description || forecast.description,
+          amount: row.amount,
+          recognitionDate: row.recognitionDate.slice(0, 10),
+          realizationDate: row.realizationDate.slice(0, 10),
+        },
+      ];
+
+      await sowsApi.update(sow._id, {
+        forecastId: forecast._id,
+        milestones,
+      });
+      setLinkSOWByKey((current) => {
+        const next = { ...current };
+        delete next[row.key];
+        return next;
+      });
+      message.success('Forecast milestone linked to SoW');
+      await refreshBreakdownData();
+    } catch (error: any) {
+      const data = error?.response?.data;
+      message.error(data?.message || data?.errors?.[0]?.msg || error?.message || 'Failed to link milestone');
+    } finally {
+      setSavingBreakdownKey(null);
+    }
+  };
+
+  const beginBreakdownEdit = (row: ForecastMilestoneBreakdownItem) => {
+    setEditingBreakdown({
+      key: row.key,
+      amount: row.amount,
+      description: row.description,
+      recognitionMonth: row.recognitionDate ? dayjs(row.recognitionDate) : null,
+      realizationMonth: row.realizationDate ? dayjs(row.realizationDate) : null,
+    });
+  };
+
+  const saveBreakdownEdit = async (row: ForecastMilestoneBreakdownItem) => {
+    const draft = editingBreakdown;
+    if (!draft || draft.key !== row.key || !forecast) return;
+    if (!Number.isFinite(draft.amount) || draft.amount <= 0) {
+      message.error('Amount must be greater than zero');
+      return;
+    }
+
+    if (!draft.recognitionMonth || !draft.realizationMonth) {
+      message.error('Select both recognition and realization months');
+      return;
+    }
+
+    setSavingBreakdownKey(row.key);
+    try {
+      const items = breakdown?.items || [];
+      if (row.stage === 'forecast_only') {
+        const entries = revenueEntries;
+        const linkedAmount = items
+          .filter((item) => item.forecastMilestoneId === row.forecastMilestoneId && item.stage !== 'forecast_only')
+          .reduce((sum, item) => sum + item.amount, 0);
+        const newAmount = draft.amount + linkedAmount;
+        const updatedEntries = entries.map((entry) => ({
+          ...entry,
+          amount: entry.milestoneId === row.forecastMilestoneId ? newAmount : entry.amount,
+          recognitionMonth: entry.milestoneId === row.forecastMilestoneId ? draft.recognitionMonth : entry.recognitionMonth,
+          realizationDate: entry.milestoneId === row.forecastMilestoneId ? draft.realizationMonth : entry.realizationDate,
+        }));
+        const payloadEntries = updatedEntries.map((entry) => ({
+          milestoneId: entry.milestoneId,
+          recognitionDate: getRecognitionDate(entry.recognitionMonth)!,
+          realizationDate: getRealizationDate(entry.realizationDate)!,
+          amount: entry.amount!,
+        }));
+        if (!entries.some((entry) => entry.milestoneId === row.forecastMilestoneId)) {
+          throw new Error('Forecast milestone was not found');
+        }
+        await forecastsApi.update(forecast._id, {
+          revenueEntries: payloadEntries,
+          projection: updatedEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0),
+        });
+        setRevenueEntries(updatedEntries);
+        form.setFieldValue('projection', updatedEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0));
+      } else if (row.sowId && row.sowMilestoneId) {
+        const sowResponse = await sowsApi.getById(row.sowId);
+        const milestone = sowResponse.data.data?.milestones.find((item) => item._id === row.sowMilestoneId);
+        if (!milestone) throw new Error('SoW milestone was not found');
+        // A milestone can span several rows (SoW, PO, Invoice). Changing one row's amount
+        // moves the milestone total by the same difference; issued invoices never change.
+        const invoicedOnPO = items
+          .filter((item) =>
+            item.stage === 'invoiced'
+            && item.poId === row.poId
+            && item.sowId === row.sowId
+            && item.sowMilestoneId === row.sowMilestoneId
+          )
+          .reduce((sum, item) => sum + item.amount, 0);
+        const amountChanged = row.stage !== 'invoiced' && draft.amount !== row.amount;
+        const response = await sowsApi.updateMilestone(row.sowId, row.sowMilestoneId, {
+          ...(row.stage === 'sow_only' ? { description: draft.description.trim() } : {}),
+          recognitionDate: getRecognitionDate(draft.recognitionMonth)!,
+          realizationDate: getRealizationDate(draft.realizationMonth)!,
+          ...(amountChanged ? { amount: milestone.amount + draft.amount - row.amount } : {}),
+          ...(amountChanged && row.stage === 'po_only' && row.poId
+            ? { poAllocation: { poId: row.poId, amount: draft.amount + invoicedOnPO } }
+            : {}),
+        });
+        if (response.data.message) message.warning(response.data.message, 8);
+
+        // The server also updated this Forecast; reload it so saving the form keeps the change.
+        const savedForecast = (await forecastsApi.getById(forecast._id)).data.data;
+        if (!savedForecast) throw new Error('The updated forecast was not returned');
+        setRevenueEntries(toRevenueEntryRows(savedForecast));
+        form.setFieldsValue({ projection: savedForecast.projection });
+      }
+
+      setEditingBreakdown(null);
+      message.success('Milestone updated');
+      await refreshBreakdownData();
+    } catch (error: any) {
+      const data = error?.response?.data;
+      message.error(data?.message || data?.errors?.[0]?.msg || error?.message || 'Failed to update milestone');
+    } finally {
+      setSavingBreakdownKey(null);
+    }
+  };
+
+  const addBreakdownMilestone = async () => {
+    if (!forecast) return;
+    if (!forecast.revenueEntries?.length) {
+      message.error('Legacy forecasts must be converted to dated milestones before adding another milestone');
+      return;
+    }
+    if (
+      !newMilestoneAmount || newMilestoneAmount <= 0
+      || !newMilestoneRecognitionMonth
+      || !newMilestoneRealizationMonth
+    ) {
+      message.error('Select both months and enter an amount greater than zero');
+      return;
+    }
+
+    setSavingBreakdownKey('new-milestone');
+    try {
+      const updatedEntries = [
+        ...revenueEntries,
+        {
+          recognitionMonth: newMilestoneRecognitionMonth,
+          realizationDate: newMilestoneRealizationMonth,
+          amount: newMilestoneAmount,
+        },
+      ];
+      const projection = updatedEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0);
+      const response = await forecastsApi.update(forecast._id, {
+        revenueEntries: updatedEntries.map((entry) => ({
+          milestoneId: entry.milestoneId,
+          recognitionDate: getRecognitionDate(entry.recognitionMonth)!,
+          realizationDate: getRealizationDate(entry.realizationDate)!,
+          amount: entry.amount!,
+        })),
+        projection,
+        linkedSOWId: newMilestoneSOWId,
+        linkedSOWMilestoneDescription: newMilestoneSOWDescription.trim() || forecast.description,
+      });
+      const savedForecast = response.data.data;
+      if (!savedForecast) throw new Error('The saved forecast was not returned');
+
+      setRevenueEntries((savedForecast.revenueEntries || []).map((entry) => ({
+        milestoneId: entry.milestoneId,
+        recognitionMonth: dayjs(entry.recognitionDate.slice(0, 10)),
+        realizationDate: dayjs(entry.realizationDate.slice(0, 10)).startOf('month'),
+        amount: entry.amount,
+      })));
+      form.setFieldValue('projection', savedForecast.projection ?? projection);
+      setAddMilestoneOpen(false);
+      setNewMilestoneAmount(null);
+      setNewMilestoneRecognitionMonth(null);
+      setNewMilestoneRealizationMonth(null);
+      setNewMilestoneSOWId(undefined);
+      setNewMilestoneSOWDescription('');
+      message.success(newMilestoneSOWId ? 'Milestone added to Forecast and linked SoW' : 'Milestone added');
+      await refreshBreakdownData();
+    } catch (error: any) {
+      const data = error?.response?.data;
+      message.error(data?.message || data?.errors?.[0]?.msg || error?.message || 'Failed to add milestone');
+    } finally {
+      setSavingBreakdownKey(null);
+    }
+  };
+
+  const deleteBreakdownRow = async (row: ForecastMilestoneBreakdownItem) => {
+    if (!forecast || row.stage === 'invoiced') return;
+    setSavingBreakdownKey(row.key);
+    try {
+      const items = breakdown?.items || [];
+      if (row.stage === 'forecast_only') {
+        const entries = revenueEntries;
+        if (entries.length <= 1) throw new Error('A forecast must retain at least one milestone');
+        const nextEntries = entries.filter((entry) => entry.milestoneId !== row.forecastMilestoneId);
+        if (nextEntries.length === entries.length) throw new Error('Forecast milestone was not found');
+        await forecastsApi.update(forecast._id, {
+          revenueEntries: nextEntries.map((entry) => ({
+            milestoneId: entry.milestoneId,
+            recognitionDate: getRecognitionDate(entry.recognitionMonth)!,
+            realizationDate: getRealizationDate(entry.realizationDate)!,
+            amount: entry.amount!,
+          })),
+          projection: nextEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0),
+        });
+        setRevenueEntries(nextEntries);
+        form.setFieldValue('projection', nextEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0));
+      } else if (row.stage === 'sow_only' && row.sowId && row.sowMilestoneId) {
+        const hasPOAllocation = items.some((item) =>
+          item.sowId === row.sowId
+          && item.sowMilestoneId === row.sowMilestoneId
+          && (item.stage === 'po_only' || item.stage === 'invoiced')
+        );
+        if (hasPOAllocation) throw new Error('Remove its PO allocations before deleting this SoW milestone');
+        const sowResponse = await sowsApi.getById(row.sowId);
+        const sow = sowResponse.data.data;
+        if (!sow) throw new Error('SoW was not found');
+        if (sow.milestones.length <= 1) throw new Error('A SoW must retain at least one milestone');
+        const milestones = sow.milestones
+          .filter((milestone) => milestone._id !== row.sowMilestoneId)
+          .map((milestone) => {
+            if (!milestone.recognitionDate || !milestone.realizationDate) {
+              throw new Error('A SoW milestone is missing a date; edit the SoW in its module first');
+            }
+            return {
+              _id: milestone._id,
+              forecastMilestoneId: milestone.forecastMilestoneId,
+              description: milestone.description,
+              amount: milestone.amount,
+              recognitionDate: milestone.recognitionDate.slice(0, 10),
+              realizationDate: milestone.realizationDate.slice(0, 10),
+            };
+          });
+        if (milestones.length === sow.milestones.length) throw new Error('SoW milestone was not found');
+        await sowsApi.update(sow._id, { milestones });
+      } else if (row.stage === 'po_only' && row.poId && row.sowId && row.sowMilestoneId) {
+        const hasInvoice = items.some((item) =>
+          item.stage === 'invoiced'
+          && item.poId === row.poId
+          && item.sowMilestoneId === row.sowMilestoneId
+        );
+        if (hasInvoice) throw new Error('Remove the invoice allocation through the Invoice module first');
+        const poResponse = await posApi.getById(row.poId);
+        const po = poResponse.data.data;
+        if (!po) throw new Error('PO was not found');
+        let found = false;
+        const allocations = po.allocations.map((allocation) => {
+          const sowId = getId(allocation.sowId);
+          if (sowId !== row.sowId) {
+            return {
+              sowId,
+              amount: allocation.amount,
+              milestoneAllocations: allocation.milestoneAllocations || [],
+            };
+          }
+          const milestoneAllocations = (allocation.milestoneAllocations || []).filter((item) => {
+            const matches = item.sowMilestoneId === row.sowMilestoneId;
+            if (matches) found = true;
+            return !matches;
+          });
+          if (milestoneAllocations.length === 0) {
+            return { sowId, amount: allocation.amount };
+          }
+          return {
+            sowId,
+            amount: milestoneAllocations.reduce((sum, item) => sum + item.amount, 0),
+            milestoneAllocations,
+          };
+        });
+        if (!found) throw new Error('PO milestone allocation was not found');
+        await posApi.update(po._id, { allocations });
+      }
+
+      setEditingBreakdown(null);
+      message.success('Milestone deleted');
+      await refreshBreakdownData();
+    } catch (error: any) {
+      const data = error?.response?.data;
+      message.error(data?.message || data?.errors?.[0]?.msg || error?.message || 'Failed to delete milestone');
+    } finally {
+      setSavingBreakdownKey(null);
+    }
+  };
+
+  const grandTotal = scheduleTotal;
+  const orderedRevenueEntries = revenueEntries
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const aPeriod = getFYQuarter(a.row.recognitionMonth);
+      const bPeriod = getFYQuarter(b.row.recognitionMonth);
+      if (!aPeriod) return bPeriod ? 1 : a.index - b.index;
+      if (!bPeriod) return -1;
+      return aPeriod.fy.localeCompare(bPeriod.fy)
+        || (a.row.recognitionMonth?.valueOf() || 0) - (b.row.recognitionMonth?.valueOf() || 0);
+    });
+
+  const entryColumns = [
+    {
+      title: 'Milestone No.',
+      key: 'milestoneId',
+      width: 180,
+      render: (_: unknown, row: RevenueEntryRow) => row.milestoneId || 'Assigned on save',
+    },
+    {
+      title: (
+        <div>
+          <div>Recognition</div>
+          <div style={{ fontSize: FONT_SIZE.xs, color: COLORS.textSecondary }}>(Invoice submission month)</div>
+        </div>
+      ),
+      key: 'recognitionMonth',
+      width: 170,
+      render: (_: unknown, row: RevenueEntryRow & { index: number }) => (
+        <DatePicker
+          picker="month"
+          value={row.recognitionMonth}
+          format="MMM YYYY"
+          style={{ width: '100%' }}
+          onChange={(value) => updateEntry(row.index, 'recognitionMonth', value)}
+        />
+      ),
+    },
+    {
+      title: 'FY / Quarter',
+      key: 'period',
+      width: 120,
+      render: (_: unknown, row: RevenueEntryRow) => {
+        const period = getFYQuarter(row.recognitionMonth);
+        return period ? `${period.fy} · ${period.quarter}` : '—';
+      },
+    },
+    {
+      title: (
+        <div>
+          <div>Realization</div>
+          <div style={{ fontSize: FONT_SIZE.xs, color: COLORS.textSecondary }}>(Cash in Bank)</div>
+        </div>
+      ),
+      key: 'realizationDate',
+      width: 170,
+      render: (_: unknown, row: RevenueEntryRow & { index: number }) => (
+        <DatePicker
+          picker="month"
+          value={row.realizationDate}
+          format="MMM YYYY"
+          style={{ width: '100%' }}
+          onChange={(value) => updateEntry(row.index, 'realizationDate', value)}
+        />
+      ),
+    },
+    {
+      title: `Amount (${currency})`,
+      key: 'amount',
+      width: 140,
+      render: (_: unknown, row: RevenueEntryRow & { index: number }) => (
+        <InputNumber
+          value={row.amount}
+          min={0}
+          precision={0}
+          style={{ width: '100%' }}
+          onChange={(value) => updateEntry(row.index, 'amount', value)}
+        />
+      ),
+    },
+    {
+      title: '',
+      key: 'delete',
+      width: 40,
+      render: (_: unknown, row: RevenueEntryRow & { index: number }) => (
+        <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeRevenueEntry(row.index)} />
+      ),
+    },
+  ];
+
+  const breakdownStageLabels: Record<ForecastMilestoneStage, string> = {
+    forecast_only: 'Forecast',
+    sow_only: 'SoW',
+    po_only: 'PO',
+    invoiced: 'Invoice',
+  };
+  const getBreakdownStageLabel = (row: ForecastMilestoneBreakdownItem) => {
+    const hasLinkedSOW = row.stage === 'forecast_only' && (breakdown?.items || []).some((item) =>
+      item.forecastMilestoneId === row.forecastMilestoneId && !!item.sowId
+    );
+    return breakdownStageLabels[hasLinkedSOW ? 'sow_only' : row.stage];
+  };
+  const breakdownColumns = [
+    {
+      title: 'Stage',
+      dataIndex: 'stage',
+      key: 'stage',
+      width: 180,
+      render: (_: ForecastMilestoneStage, row: ForecastMilestoneBreakdownItem) => (
+        <Tag>{getBreakdownStageLabel(row)}</Tag>
+      ),
+    },
+    { title: 'SoW', dataIndex: 'sowNumber', key: 'sowNumber', width: 130, render: (value?: string) => value || '—' },
+    { title: 'Payment Milestone', dataIndex: 'forecastMilestoneId', key: 'forecastMilestoneId', width: 170 },
+    { title: 'PO', dataIndex: 'poNumber', key: 'poNumber', width: 130, render: (value?: string) => value || '—' },
+    { title: 'Invoice', dataIndex: 'invoiceNumber', key: 'invoiceNumber', width: 140, render: (value?: string) => value || '—' },
+    {
+      title: 'Description',
+      dataIndex: 'description',
+      key: 'description',
+      width: 220,
+      render: (description: string, row: ForecastMilestoneBreakdownItem) =>
+        editingBreakdown?.key === row.key && row.stage === 'sow_only' ? (
+          <Input
+            value={editingBreakdown.description}
+            onChange={(event) => setEditingBreakdown({ ...editingBreakdown, description: event.target.value })}
+            maxLength={200}
+          />
+        ) : description,
+    },
+    {
+      title: 'Recognition',
+      dataIndex: 'recognitionDate',
+      key: 'recognitionDate',
+      width: 170,
+      render: (value: string | undefined, row: ForecastMilestoneBreakdownItem) =>
+        editingBreakdown?.key === row.key ? (
+          <DatePicker
+            picker="month"
+            value={editingBreakdown.recognitionMonth}
+            format="MMM YYYY"
+            onChange={(month) => setEditingBreakdown({
+              ...editingBreakdown,
+              recognitionMonth: month,
+              realizationMonth: realizationAfterRecognitionChange(
+                editingBreakdown.recognitionMonth, month, editingBreakdown.realizationMonth, creditPeriodDays, 'month',
+              ),
+            })}
+          />
+        ) : value ? dayjs(value).format('MMM YYYY') : '—',
+    },
+    {
+      title: 'Realization',
+      dataIndex: 'realizationDate',
+      key: 'realizationDate',
+      width: 170,
+      render: (value: string | undefined, row: ForecastMilestoneBreakdownItem) =>
+        editingBreakdown?.key === row.key ? (
+          <DatePicker
+            picker="month"
+            value={editingBreakdown.realizationMonth}
+            format="MMM YYYY"
+            onChange={(month) => setEditingBreakdown({ ...editingBreakdown, realizationMonth: month })}
+          />
+        ) : value ? dayjs(value).format('MMM YYYY') : '—',
+    },
+    {
+      title: `Amount (${currency})`,
+      dataIndex: 'amount',
+      key: 'amount',
+      width: 170,
+      align: 'right' as const,
+      render: (amount: number, row: ForecastMilestoneBreakdownItem) =>
+        editingBreakdown?.key === row.key && row.stage !== 'invoiced' ? (
+          <InputNumber
+            value={editingBreakdown.amount}
+            min={1}
+            precision={0}
+            style={{ width: '100%' }}
+            onChange={(value) => setEditingBreakdown({ ...editingBreakdown, amount: value ?? 0 })}
+          />
+        ) : <Text strong>{amount.toLocaleString()}</Text>,
+    },
+    {
+      title: 'Actions',
+      key: 'actions',
+      width: 280,
+      fixed: 'right' as const,
+      render: (_: unknown, row: ForecastMilestoneBreakdownItem) => {
+        const isEditingRow = editingBreakdown?.key === row.key;
+        const isBusy = savingBreakdownKey === row.key;
+        const hasLinkedSOW = row.stage === 'forecast_only' && (breakdown?.items || []).some((item) =>
+          item.forecastMilestoneId === row.forecastMilestoneId && item.sowId
+        );
+        const hasLinkedPO = row.stage === 'sow_only' && (breakdown?.items || []).some((item) =>
+          item.sowId === row.sowId
+          && item.sowMilestoneId === row.sowMilestoneId
+          && (item.stage === 'po_only' || item.stage === 'invoiced')
+        );
+        const hasLinkedInvoice = row.stage === 'po_only' && (breakdown?.items || []).some((item) =>
+          item.stage === 'invoiced'
+          && item.poId === row.poId
+          && item.sowMilestoneId === row.sowMilestoneId
+        );
+        const deleteBlockedReason = row.stage === 'invoiced'
+          ? 'Issued invoice rows are protected'
+          : hasLinkedSOW
+            ? 'Remove the linked SoW milestone first'
+            : hasLinkedPO
+              ? 'Remove linked PO allocations first'
+              : hasLinkedInvoice
+                ? 'Remove the invoice allocation through the Invoice module first'
+                : undefined;
+
+        if (isEditingRow) {
+          return (
+            <Space size={4}>
+              <Button
+                size="small"
+                type="primary"
+                loading={isBusy}
+                onClick={() => void saveBreakdownEdit(row)}
+              >
+                Save
+              </Button>
+              <Button size="small" disabled={isBusy} onClick={() => setEditingBreakdown(null)}>
+                Cancel
+              </Button>
+            </Space>
+          );
+        }
+        if (row.stage === 'forecast_only') {
+          return (
+            <Space size={4}>
+              <Select
+                size="small"
+                allowClear
+                value={linkSOWByKey[row.key]}
+                placeholder="Select SoW"
+                style={{ width: 150 }}
+                options={validSOWs.map((sow) => ({
+                  value: sow._id,
+                  label: `${sow.sowId} — ${sow.title}`,
+                }))}
+                onChange={(value) => setLinkSOWByKey((current) => ({
+                  ...current,
+                  [row.key]: value,
+                }))}
+              />
+              <Button
+                size="small"
+                type="primary"
+                disabled={!linkSOWByKey[row.key] || !!savingBreakdownKey}
+                loading={isBusy}
+                onClick={() => void linkBreakdownMilestoneToSOW(row)}
+              >
+                Link
+              </Button>
+              <Button
+                size="small"
+                disabled={!!editingBreakdown || !!savingBreakdownKey}
+                onClick={() => beginBreakdownEdit(row)}
+              >
+                Edit
+              </Button>
+              <Popconfirm
+                title="Delete this milestone?"
+                description="The Forecast milestone row will be removed."
+                onConfirm={() => void deleteBreakdownRow(row)}
+                okText="Delete"
+                okButtonProps={{ danger: true, loading: isBusy }}
+              >
+                <Button size="small" danger disabled={!!editingBreakdown || !!savingBreakdownKey}>
+                  Delete
+                </Button>
+              </Popconfirm>
+            </Space>
+          );
+        }
+        return (
+          <Space size={4}>
+            <Button
+              size="small"
+              disabled={!!editingBreakdown || !!savingBreakdownKey}
+              onClick={() => beginBreakdownEdit(row)}
+            >
+              {row.stage === 'invoiced' ? 'Edit dates' : 'Edit'}
+            </Button>
+            <Tooltip title={deleteBlockedReason}>
+              <span>
+                <Popconfirm
+                  title="Delete this milestone row?"
+                  description="Only this milestone or allocation will be removed; the source document is retained."
+                  onConfirm={() => void deleteBreakdownRow(row)}
+                  okText="Delete"
+                  okButtonProps={{ danger: true, loading: isBusy }}
+                  disabled={!!deleteBlockedReason || !!editingBreakdown || !!savingBreakdownKey}
+                >
+                  <Button
+                    size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    loading={isBusy}
+                    disabled={!!deleteBlockedReason || !!editingBreakdown || !!savingBreakdownKey}
+                  />
+                </Popconfirm>
+              </span>
+            </Tooltip>
+          </Space>
+        );
+      },
+    },
+  ];
 
   const watchedProjection = Form.useWatch('projection', form);
   const projectionValue = Number(watchedProjection) || 0;
   const remainingValue = projectionValue - grandTotal;
   const remainingColor = remainingValue === 0 ? COLORS.success : COLORS.error;
-
-  const distColumns = [
-    {
-      title: 'Financial Year',
-      dataIndex: 'fy',
-      key: 'fy',
-      width: 130,
-      render: (_: string, _row: DistributionRow, index: number) => (
-        <Select
-          value={distributions[index].fy}
-          size="small"
-          style={{ width: '100%' }}
-          options={FY_OPTIONS.map((fy) => ({
-            value: fy,
-            label: fy,
-            disabled: distributions.some((d, i) => d.fy === fy && i !== index),
-          }))}
-          onChange={(v) => updateDistRow(index, 'fy', v)}
-        />
-      ),
-    },
-    ...(['q1', 'q2', 'q3', 'q4'] as const).map((q) => ({
-      title: q.toUpperCase(),
-      dataIndex: q,
-      key: q,
-      width: 100,
-      render: (_: number, _row: DistributionRow, index: number) => (
-        <InputNumber
-          value={distributions[index][q]}
-          min={0}
-          precision={0}
-          size="small"
-          style={{ width: '100%' }}
-          onChange={(v) => updateDistRow(index, q, v ?? 0)}
-        />
-      ),
-    })),
-    {
-      title: 'Total',
-      key: 'total',
-      width: 110,
-      render: (_: unknown, _row: DistributionRow, index: number) => {
-        const d = distributions[index];
-        const t = d.q1 + d.q2 + d.q3 + d.q4;
-        return <Text strong style={{ fontSize: FONT_SIZE.md }}>{currency} {t.toLocaleString()}</Text>;
-      },
-    },
-    {
-      title: '',
-      key: 'del',
-      width: 36,
-      render: (_: unknown, _row: DistributionRow, index: number) => (
-        <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeFYRow(index)} />
-      ),
-    },
-  ];
 
   return (
     <Drawer
@@ -407,6 +1109,14 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
         <SectionLabel>Forecast Details</SectionLabel>
 
         <Form.Item
+          name="title"
+          label="Forecast Title"
+          rules={[{ required: true, whitespace: true, message: 'Forecast Title is required' }]}
+        >
+          <Input placeholder="e.g. SFS Phase 2 Implementation & Support" maxLength={200} />
+        </Form.Item>
+
+        <Form.Item
           name="description"
           label="Description"
           rules={[{ required: true, message: 'Description is required' }]}
@@ -416,24 +1126,20 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
 
         <div style={{ display: 'flex', gap: 12 }}>
           <Form.Item
-            name="fy"
-            label="Primary FY"
-            rules={[{ required: true, message: 'Select primary FY' }]}
+            name="forecastDate"
+            label="Forecast Date"
+            rules={[{ required: true, message: 'Select the Forecast Date' }]}
             style={{ flex: 1 }}
-            extra={!isMobile ? 'Primary FY for this forecast; revenue below can span multiple FYs' : undefined}
           >
-            <Select
-              placeholder="Select FY"
-              options={FY_OPTIONS.map((fy) => ({ value: fy, label: fy }))}
-            />
+            <DatePicker format="DD MMM YYYY" style={{ width: '100%' }} />
           </Form.Item>
 
           <Form.Item name="status" label="Status" style={{ flex: 1 }} initialValue="forecast_projected">
             <Select
               options={[
                 { value: 'forecast_projected',            label: 'Forecast Projected' },
-                { value: 'partial_sow_partial_projected', label: 'Partial SoW/Partial Projected' },
-                { value: 'partial_sow_partial_closed',    label: 'Partial SoW/Partial Closed' },
+                { value: 'fc_partial_projected_signed',   label: 'FC Partial Projected / Signed' },
+                { value: 'forecast_signed',               label: 'Forecast Signed' },
                 { value: 'forecast_cancelled',            label: 'Forecast Cancelled' },
               ]}
             />
@@ -449,123 +1155,180 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
           <InputNumber min={0} precision={0} style={{ width: '100%' }} />
         </Form.Item>
 
-        {/* ── Revenue Distribution ─────────────────────────────────────── */}
-        <SectionLabel>Revenue Distribution</SectionLabel>
-        <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginBottom: 12 }}>
-          Break down the total forecast across financial years and quarters. All amounts in <Tag>{currency}</Tag>
-        </Text>
-
-        <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginBottom: 12 }}>
-          Allocated: {currency} {grandTotal.toLocaleString()} / {currency} {projectionValue.toLocaleString()} — Remaining:{' '}
-          <span style={{ color: remainingColor }}>
-            {currency} {remainingValue.toLocaleString()}
-          </span>
-        </Text>
-
-        {isMobile ? (
+        {!isEdit && (
           <>
-            {distributions.map((row, index) => (
-              <DistributionCard
-                key={index}
-                row={row}
-                index={index}
-                distributions={distributions}
-                currency={currency}
-                updateDistRow={updateDistRow}
-                removeFYRow={removeFYRow}
-              />
-            ))}
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              padding: '8px 12px',
-              background: COLORS.bgHighlight,
-              borderRadius: 6,
-              marginBottom: 10,
-            }}>
-              <Text strong style={{ fontSize: FONT_SIZE.md }}>Grand Total</Text>
-              <Text strong style={{ fontSize: FONT_SIZE.lg, color: COLORS.primary }}>
-                {currency} {grandTotal.toLocaleString()}
-              </Text>
-            </div>
-            {isEdit && (
-              <div style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '8px 12px',
-                background: COLORS.bgSubtle,
-                border: `1px solid ${COLORS.borderLight}`,
-                borderRadius: 6,
-                marginBottom: 10,
-              }}>
-                <div>
-                  <Text strong style={{ fontSize: FONT_SIZE.md, color: COLORS.success }}>PO Signed</Text>
-                  <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block' }}>
-                    Confirmed by a PO via linked SOW(s)
-                  </Text>
-                </div>
-                <Text strong style={{ fontSize: FONT_SIZE.lg, color: COLORS.success }}>
-                  {currency} {signedValue.toLocaleString()}
-                </Text>
-              </div>
-            )}
-          </>
-        ) : (
-          <Table
-            dataSource={distributions.map((d, i) => ({ ...d, key: i }))}
-            columns={distColumns}
-            pagination={false}
-            size="small"
-            style={{ marginBottom: 8 }}
-            summary={() => (
+            {/* ── Revenue Schedule ─────────────────────────────────────────── */}
+            <SectionLabel>Revenue Schedule</SectionLabel>
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginBottom: 12 }}>
+              Add each revenue amount with its invoice submission month and expected realization month (Cash in Bank). All amounts in <Tag>{currency}</Tag>
+            </Text>
+
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginBottom: 12 }}>
+              Scheduled: {currency} {grandTotal.toLocaleString()} / {currency} {projectionValue.toLocaleString()} — Remaining:{' '}
+              <span style={{ color: remainingColor }}>
+                {currency} {remainingValue.toLocaleString()}
+              </span>
+            </Text>
+
+            {isMobile ? (
               <>
-                <Table.Summary.Row>
-                  <Table.Summary.Cell index={0}>
-                    <Text strong style={{ fontSize: FONT_SIZE.sm }}>Grand Total</Text>
-                  </Table.Summary.Cell>
-                  <Table.Summary.Cell index={1} colSpan={4} />
-                  <Table.Summary.Cell index={5}>
-                    <Text strong style={{ fontSize: FONT_SIZE.md, color: COLORS.primary }}>
-                      {currency} {grandTotal.toLocaleString()}
-                    </Text>
-                  </Table.Summary.Cell>
-                  <Table.Summary.Cell index={6} />
-                </Table.Summary.Row>
-                {isEdit && (
-                  <Table.Summary.Row>
-                    <Table.Summary.Cell index={0}>
-                      <Text strong style={{ fontSize: FONT_SIZE.sm, color: COLORS.success }}>PO Signed</Text>
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={1} colSpan={4}>
-                      <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>
-                        Confirmed by a PO via linked SOW(s)
-                      </Text>
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={5}>
-                      <Text strong style={{ fontSize: FONT_SIZE.md, color: COLORS.success }}>
-                        {currency} {signedValue.toLocaleString()}
-                      </Text>
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={6} />
-                  </Table.Summary.Row>
-                )}
+                {orderedRevenueEntries.map(({ row, index }) => (
+                  <RevenueEntryCard
+                    key={index}
+                    row={row}
+                    index={index}
+                    currency={currency}
+                    updateEntry={updateEntry}
+                    removeEntry={removeRevenueEntry}
+                  />
+                ))}
               </>
+            ) : (
+              <Table
+                dataSource={orderedRevenueEntries.map(({ row, index }) => ({ ...row, index, key: index }))}
+                columns={entryColumns}
+                pagination={false}
+                size="small"
+                scroll={{ x: 940 }}
+                style={{ marginBottom: 8 }}
+              />
             )}
-          />
+
+            <Button
+              type="dashed"
+              icon={<PlusOutlined />}
+              onClick={addRevenueEntry}
+              size="small"
+              style={{ marginBottom: 16, width: isMobile ? '100%' : 'auto' }}
+            >
+              Add Forecast Milestone
+            </Button>
+          </>
         )}
 
-        {distributions.length < FY_OPTIONS.length && (
-          <Button
-            type="dashed"
-            icon={<PlusOutlined />}
-            onClick={addFYRow}
-            size="small"
-            style={{ marginBottom: 16, width: isMobile ? '100%' : 'auto' }}
-          >
-            Add Financial Year
-          </Button>
+        {isEdit && (
+          <>
+            <SectionLabel>Forecast / SoW / PO / Invoice Milestone Breakdown</SectionLabel>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 10, fontSize: FONT_SIZE.sm }}>
+              Edit Forecast, SoW, and PO rows here. Only the dates can change on issued invoice rows; each amount appears once at its furthest linked stage.
+            </Text>
+            {!forecast?.revenueEntries?.length && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="This forecast uses a legacy FY/quarter schedule"
+                description="It has no dated milestone rows to edit or append in this table."
+              />
+            )}
+            <Table
+              dataSource={breakdown?.items || []}
+              columns={breakdownColumns}
+              rowKey="key"
+              loading={isBreakdownLoading}
+              pagination={false}
+              size="small"
+              scroll={{ x: 1800 }}
+              locale={{ emptyText: 'No milestone rows are available.' }}
+            />
+            <Button
+              type="dashed"
+              icon={<PlusOutlined />}
+              disabled={!forecast?.revenueEntries?.length || !!editingBreakdown || !!savingBreakdownKey}
+              onClick={() => setAddMilestoneOpen(true)}
+              style={{ marginTop: 12 }}
+            >
+              Add Milestone
+            </Button>
+            <Modal
+              title="Add Forecast Milestone"
+              open={addMilestoneOpen}
+              onCancel={() => setAddMilestoneOpen(false)}
+              onOk={() => void addBreakdownMilestone()}
+              confirmLoading={savingBreakdownKey === 'new-milestone'}
+              okText="Add Milestone"
+            >
+              <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+                Enter the recognition and realization months and amount. The new milestone will be added to the forecast.
+              </Text>
+              <div style={{ marginBottom: 12 }}>
+                <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>Recognition month</Text>
+                <DatePicker
+                  picker="month"
+                  value={newMilestoneRecognitionMonth}
+                  format="MMM YYYY"
+                  style={{ width: '100%' }}
+                  onChange={(month) => {
+                    setNewMilestoneRealizationMonth(realizationAfterRecognitionChange(
+                      newMilestoneRecognitionMonth, month, newMilestoneRealizationMonth, creditPeriodDays, 'month',
+                    ));
+                    setNewMilestoneRecognitionMonth(month);
+                  }}
+                />
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>Realization month</Text>
+                <DatePicker
+                  picker="month"
+                  value={newMilestoneRealizationMonth}
+                  format="MMM YYYY"
+                  style={{ width: '100%' }}
+                  onChange={setNewMilestoneRealizationMonth}
+                />
+              </div>
+              <div>
+                <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>Amount ({currency})</Text>
+                <InputNumber
+                  value={newMilestoneAmount}
+                  min={1}
+                  precision={0}
+                  style={{ width: '100%' }}
+                  onChange={setNewMilestoneAmount}
+                />
+              </div>
+              <div style={{ marginTop: 12 }}>
+                <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>Link to SoW (optional)</Text>
+                <Select
+                  allowClear
+                  value={newMilestoneSOWId}
+                  placeholder="Select a linked SoW"
+                  style={{ width: '100%' }}
+                  options={validSOWs.map((sow) => ({
+                    value: sow._id,
+                    label: `${sow.sowId} — ${sow.title}`,
+                  }))}
+                  onChange={(value) => setNewMilestoneSOWId(value)}
+                />
+              </div>
+              {newMilestoneSOWId && (
+                <div style={{ marginTop: 12 }}>
+                  <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>SoW milestone description</Text>
+                  <Input
+                    value={newMilestoneSOWDescription}
+                    placeholder={forecast?.description}
+                    onChange={(event) => setNewMilestoneSOWDescription(event.target.value)}
+                  />
+                </div>
+              )}
+            </Modal>
+            {!!breakdown?.unallocated.length && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginTop: 12 }}
+                message="Some linked values need milestone allocation"
+                description={
+                  <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
+                    {breakdown.unallocated.map((entry) => (
+                      <li key={entry.key}>
+                        {entry.reference}{entry.amount > 0 ? ` (${currency} ${entry.amount.toLocaleString()})` : ''}: {entry.reason}
+                      </li>
+                    ))}
+                  </ul>
+                }
+              />
+            )}
+          </>
         )}
 
         {/* ── Notes ─────────────────────────────────────────────────────── */}
@@ -579,6 +1342,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
           />
         </Form.Item>
       </Form>
+      {forecast && <StatusActivityHistory entityType="forecast" entityId={forecast._id} />}
     </Drawer>
   );
 }

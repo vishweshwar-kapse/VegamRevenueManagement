@@ -12,6 +12,7 @@ import {
   FolderOpenOutlined,
   UploadOutlined,
   BarChartOutlined,
+  HistoryOutlined,
   SettingOutlined,
   UserOutlined,
   LogoutOutlined,
@@ -44,6 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'cashflow',    icon: <LineChartOutlined />,             label: 'Cashflow & Runway',path: '/cashflow',    roles: ['finance_admin', 'management'] },
   { key: 'repository',  icon: <FolderOpenOutlined />,            label: 'Repository',       path: '/repository',  roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
   { key: 'reports',     icon: <BarChartOutlined />,              label: 'Reports',          path: '/reports',     roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
+  { key: 'activity-log', icon: <HistoryOutlined />,             label: 'Activity Log',     path: '/activity-log', roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
   { key: 'bulk-upload', icon: <UploadOutlined />,                label: 'Bulk Upload',      path: '/bulk-upload', roles: ['finance_admin'] },
   { key: 'admin',       icon: <SettingOutlined />,               label: 'Administration',   path: '/admin',       roles: ['finance_admin'] },
 ];

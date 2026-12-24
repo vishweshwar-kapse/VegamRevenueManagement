@@ -12,21 +12,28 @@ export interface IInvoiceRequest {
 }
 
 /**
- * One billed line on the invoice — a single PO and the amount being invoiced
- * against it. An invoice can bill several POs together.
+ * The invoice's billed PO and the amount being invoiced against it.
  */
 export interface IInvoiceLineItem {
   poId: mongoose.Types.ObjectId;
   poNumber: string;       // Snapshot of the customer PO number at invoice time
   description: string;    // What is being billed for this PO
   amount: number;         // Amount invoiced against this PO
+  receivedAmount: number; // Amount received against this invoice line
+  milestoneAllocations?: {
+    sowId: mongoose.Types.ObjectId;
+    sowMilestoneId: mongoose.Types.ObjectId;
+    amount: number;
+    receivedAmount?: number; // Absent on invoices saved before per-milestone receipts
+    receivedDate?: Date;     // When the received amount arrived
+  }[];
 }
 
 export interface IInvoice extends Document {
   invoiceNumber: string;        // System-generated unique number
   customerId: mongoose.Types.ObjectId;
   plantId?: mongoose.Types.ObjectId;    // Which plant this invoice is billed to
-  lineItems: IInvoiceLineItem[];        // POs billed on this invoice
+  lineItems: IInvoiceLineItem[];        // One billed PO; array retained for legacy invoice compatibility
   poIds: mongoose.Types.ObjectId[];     // Flattened PO references (for filtering)
   sowId?: mongoose.Types.ObjectId;
   invoiceDate: Date;
@@ -85,6 +92,14 @@ const InvoiceLineItemSchema = new Schema<IInvoiceLineItem>(
     poNumber: { type: String, required: true },
     description: { type: String, required: true },
     amount: { type: Number, required: true, min: 0 },
+    receivedAmount: { type: Number, default: 0, min: 0 },
+    milestoneAllocations: [{
+      sowId: { type: Schema.Types.ObjectId, ref: 'SOW', required: true },
+      sowMilestoneId: { type: Schema.Types.ObjectId, required: true },
+      amount: { type: Number, required: true, min: 0 },
+      receivedAmount: { type: Number, min: 0 },
+      receivedDate: { type: Date },
+    }],
   },
   { _id: false }
 );
@@ -173,7 +188,14 @@ const InvoiceSchema = new Schema<IInvoice>(
 // Compute totalAmount and outstandingAmount before save
 InvoiceSchema.pre('save', function (next) {
   this.totalAmount = this.invoiceValue + (this.taxAmount || 0);
-  this.outstandingAmount = this.totalAmount - this.realizedAmount;
+  this.realizedAmount = this.lineItems.reduce(
+    (sum, line) => sum + Number(line.receivedAmount || 0),
+    0,
+  );
+  // Receipts are captured per milestone, excluding tax, so a fully received
+  // invoice is settled even though realizedAmount does not include the tax.
+  this.outstandingAmount = this.status === 'paid' ? 0 : this.totalAmount - this.realizedAmount;
+  if (this.status === 'paid') this.overdueDays = 0;
 
   // Update overdue days for issued invoices
   if (this.status === 'issued' || this.status === 'partial') {

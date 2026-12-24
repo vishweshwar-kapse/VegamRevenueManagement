@@ -19,6 +19,7 @@ const CashflowPage = lazy(() => import('@/pages/Cashflow/CashflowPage'));
 const RepositoryPage = lazy(() => import('@/pages/Repository/RepositoryPage'));
 const BulkUploadPage = lazy(() => import('@/pages/BulkUpload/BulkUploadPage'));
 const ReportsPage = lazy(() => import('@/pages/Reports/ReportsPage'));
+const ActivityLogPage = lazy(() => import('@/pages/ActivityLog/ActivityLogPage'));
 const AdminPage = lazy(() => import('@/pages/Admin/AdminPage'));
 const ProfilePage = lazy(() => import('@/pages/Profile/ProfilePage'));
 
@@ -162,6 +163,14 @@ export default function App() {
             element={
               <Suspense fallback={<PageLoader />}>
                 <ReportsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="activity-log"
+            element={
+              <Suspense fallback={<PageLoader />}>
+                <ActivityLogPage />
               </Suspense>
             }
           />

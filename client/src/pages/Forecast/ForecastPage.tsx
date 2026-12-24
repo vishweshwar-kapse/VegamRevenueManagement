@@ -7,14 +7,13 @@ import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import dayjs from 'dayjs';
 import { forecastsApi } from '@/api/forecasts';
 import { entitiesApi } from '@/api/entities';
 import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
-import { Forecast, ForecastStatus, Customer, CustomerPlant } from '@/types';
+import { Forecast, ForecastStatus, ForecastMilestoneStatus, Customer, CustomerPlant } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
-import { FORECAST_STATUS_COLORS, FORECAST_STATUS_LABELS, COLORS, FONT_SIZE } from '@/constants/theme';
+import { FORECAST_STATUS_LABELS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import {
@@ -22,6 +21,10 @@ import {
   buildErrorWorkbook, exportForecasts, payloadToFailedRow, saveBlob,
 } from '@/utils/forecastBulk';
 import ForecastFormDrawer from './ForecastFormDrawer';
+import { CurrencyAmounts, CurrencyTotal, sumByCurrency } from '@/components/CurrencyTotals/CurrencyTotals';
+import {
+  MilestoneStatusCell, MilestoneStatusLineDef, MilestoneStatusTitle,
+} from '@/components/MilestoneStatus/MilestoneStatusCell';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -38,7 +41,27 @@ function getFYOptions(): string[] {
 }
 
 const FY_OPTIONS = getFYOptions();
-const CURRENT_FY = FY_OPTIONS[1];
+
+/** Lines of the Milestone Status column, in pipeline order. */
+const MILESTONE_STATUS_LINES: MilestoneStatusLineDef<keyof ForecastMilestoneStatus>[] = [
+  { key: 'forecast', label: 'Forecast', color: COLORS.textSecondary,
+    tip: 'Forecast milestones not yet on a SoW, or on a SoW still in Draft' },
+  { key: 'sow', label: 'SoW Submitted', color: COLORS.primary,
+    tip: 'Milestones on a submitted or signed SoW, the part not yet covered by a PO' },
+  { key: 'po', label: 'PO', color: COLORS.purple,
+    tip: 'Milestones with a PO, the part not yet invoiced' },
+  { key: 'invoiced', label: 'Invoiced', color: '#d46b08',
+    tip: 'Milestones invoiced, the part not yet received' },
+  { key: 'received', label: 'Amount received', color: COLORS.success,
+    tip: 'Milestones for which cash has been received, the amount received' },
+];
+
+/** Fiscal quarter of the Forecast Date (Apr–Jun = Q1); undefined on older, undated forecasts. */
+function getQuarter(forecastDate?: string): string | undefined {
+  if (!forecastDate) return undefined;
+  const month = Number(forecastDate.slice(5, 7));
+  return `Q${Math.floor(((month + 8) % 12) / 3) + 1}`;
+}
 
 export default function ForecastPage() {
   const screens = useBreakpoint();
@@ -49,29 +72,43 @@ export default function ForecastPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedForecast, setSelectedForecast] = useState<Forecast | null>(null);
-  const [fy, setFy] = useState(CURRENT_FY);
-  const [statusFilter, setStatusFilter] = useState<ForecastStatus | undefined>(undefined);
+  const [fy, setFy] = useState<string | undefined>(undefined);
+  const [statusFilter, setStatusFilter] = useState<keyof ForecastMilestoneStatus | undefined>(undefined);
   const [search, setSearch] = useState('');
 
   const { data, isLoading } = useQuery({
-    queryKey: ['forecasts', fy, statusFilter],
-    queryFn: () => forecastsApi.list({ fy, status: statusFilter, limit: 200 }),
+    queryKey: ['forecasts', fy],
+    queryFn: () => forecastsApi.list({ fy, limit: 200 }),
     enabled: isForecastUser,
   });
 
   const rawForecasts: Forecast[] = (data?.data as any)?.data || [];
+  const forecastIds = rawForecasts.map((forecast) => forecast._id);
+  const { data: milestoneStatusResponse, isLoading: isMilestoneStatusLoading } = useQuery({
+    queryKey: ['forecasts', 'milestone-status', forecastIds],
+    queryFn: () => forecastsApi.milestoneStatus(forecastIds),
+    enabled: isForecastUser && forecastIds.length > 0,
+    // POs and invoices change these figures without touching forecasts, so refetch on each visit.
+    staleTime: 0,
+  });
+  const milestoneStatus = milestoneStatusResponse?.data?.data || {};
+  // A forecast matches a milestone status if any of its milestones is at that stage.
+  const statusMatched = statusFilter
+    ? rawForecasts.filter((f) => !!milestoneStatus[f._id]?.[statusFilter])
+    : rawForecasts;
   const forecasts = search
-    ? rawForecasts.filter((f) => {
+    ? statusMatched.filter((f) => {
         const cName = typeof f.customerId === 'string' ? '' : (f.customerId as Customer).name;
         const pName = typeof f.plantId === 'string' ? '' : (f.plantId as CustomerPlant).plantName;
         return (
+          (f.title ?? '').toLowerCase().includes(search.toLowerCase()) ||
           f.description.toLowerCase().includes(search.toLowerCase()) ||
           f.forecastId.toLowerCase().includes(search.toLowerCase()) ||
           cName.toLowerCase().includes(search.toLowerCase()) ||
           pName.toLowerCase().includes(search.toLowerCase())
         );
       })
-    : rawForecasts;
+    : statusMatched;
 
   const deactivateMutation = useMutation({
     mutationFn: (id: string) => forecastsApi.deactivate(id),
@@ -192,29 +229,34 @@ export default function ForecastPage() {
     }
   };
 
-  // Signed / projected reflect actual PO-confirmed amounts within the selected FY.
-  // Unsigned amounts from ended FYs carry over into the current FY (fyView).
-  const total = forecasts.reduce((s, f) => s + (f.fyView ? f.fyView.planned + f.fyView.carriedIn : f.totalValue), 0);
-  const signed = forecasts.reduce((s, f) => s + (f.fyView?.signed ?? (f.signedValue || 0)), 0);
-  const projected = forecasts.reduce(
-    (s, f) => s + (f.fyView?.projected ?? f.projectedValue ?? Math.max(f.totalValue - (f.signedValue || 0), 0)),
-    0
-  );
-  const carriedIn = forecasts.reduce((s, f) => s + (f.fyView?.carriedIn || 0), 0);
-  const carriedOut = forecasts.reduce((s, f) => s + (f.fyView?.carriedOut || 0), 0);
-  const carriedOutTo = forecasts.find((f) => f.fyView?.carriedOutTo)?.fyView?.carriedOutTo;
+  // Kept apart per currency: amounts are never converted for display.
+  const totalValue: CurrencyTotal[] = sumByCurrency(forecasts, (f) => f.currency, (f) => f.totalValue || 0);
+  // Count of listed forecasts in each status, every status listed even at 0.
+  const FORECAST_STATUS_TEXT_COLORS: Record<ForecastStatus, string> = {
+    forecast_projected: COLORS.primary,
+    fc_partial_projected_signed: '#d48806',
+    forecast_signed: '#08979c',
+    forecast_cancelled: COLORS.error,
+  };
+  const statusCounts = (Object.keys(FORECAST_STATUS_LABELS) as ForecastStatus[]).map((status) => ({
+    status,
+    label: FORECAST_STATUS_LABELS[status],
+    color: FORECAST_STATUS_TEXT_COLORS[status],
+    count: forecasts.filter((f) => f.status === status).length,
+  }));
 
   const columns = [
     {
       title: 'Forecast ID',
       dataIndex: 'forecastId',
       key: 'forecastId',
-      width: 130,
-      render: (id: string) => <Text code style={{ fontSize: 12 }}>{id}</Text>,
+      width: 125,
+      render: (id: string) => <Text code style={{ fontSize: FONT_SIZE.sm, whiteSpace: 'nowrap' }}>{id}</Text>,
     },
     {
       title: 'Customer / Site',
       key: 'customer',
+      width: 180,
       render: (_: unknown, r: Forecast) => {
         const customer = typeof r.customerId === 'string' ? null : r.customerId as Customer;
         const plant = typeof r.plantId === 'string' ? null : r.plantId as CustomerPlant;
@@ -231,29 +273,22 @@ export default function ForecastPage() {
       },
     },
     {
-      title: 'Description',
-      dataIndex: 'description',
-      key: 'description',
-      render: (d: string) => (
-        <Tooltip title={d}>
-          <Text ellipsis style={{ maxWidth: 200, fontSize: 13 }}>{d}</Text>
+      title: 'Forecast Title',
+      dataIndex: 'title',
+      key: 'title',
+      render: (t?: string) => t ? (
+        <Tooltip title={t}>
+          <Text ellipsis style={{ maxWidth: 200, fontSize: FONT_SIZE.md }}>{t}</Text>
         </Tooltip>
-      ),
+      ) : <Text type="secondary">—</Text>,
     },
     {
-      title: 'FY',
+      title: 'Quarter / FY',
       dataIndex: 'fy',
       key: 'fy',
-      width: 80,
-      render: (v: string) => <Tag>{v}</Tag>,
-    },
-    {
-      title: 'Status',
-      dataIndex: 'status',
-      key: 'status',
-      width: 90,
-      render: (s: ForecastStatus) => (
-        <Tag color={FORECAST_STATUS_COLORS[s]}>{FORECAST_STATUS_LABELS[s] || s}</Tag>
+      width: 120,
+      render: (v: string, r: Forecast) => (
+        <Tag>{[getQuarter(r.forecastDate), v].filter(Boolean).join(' · ')}</Tag>
       ),
     },
     {
@@ -267,36 +302,17 @@ export default function ForecastPage() {
       ),
     },
     {
-      title: 'Signed / Pending',
-      key: 'signed',
-      width: 150,
-      align: 'right' as const,
-      render: (_: unknown, r: Forecast) => {
-        const v = r.fyView;
-        const signedVal = v ? v.signed : (r.signedValue || 0);
-        const pending = v ? v.projected : (r.projectedValue ?? Math.max(r.totalValue - signedVal, 0));
-        const fullySigned = r.totalValue > 0 && (r.signedValue || 0) >= r.totalValue;
-        return (
-          <div>
-            <Text style={{ fontSize: FONT_SIZE.sm, color: COLORS.success }}>
-              {fmt(signedVal, r.currency)}
-            </Text>
-            <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
-              {fullySigned ? 'Fully signed' : `${fmt(pending, r.currency)} pending`}
-            </Text>
-            {!!v?.carriedIn && (
-              <Text style={{ display: 'block', fontSize: FONT_SIZE.xs, color: COLORS.purple }}>
-                incl. {fmt(v.carriedIn, r.currency)} carried in from {v.carriedInFrom.join(', ')}
-              </Text>
-            )}
-            {!!v?.carriedOut && (
-              <Text type="warning" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
-                {fmt(v.carriedOut, r.currency)} carried to {v.carriedOutTo}
-              </Text>
-            )}
-          </div>
-        );
-      },
+      title: <MilestoneStatusTitle label="Forecast Milestone Status" />,
+      key: 'milestoneStatus',
+      width: 250,
+      render: (_: unknown, r: Forecast) => (
+        <MilestoneStatusCell
+          summary={milestoneStatus[r._id]}
+          lines={MILESTONE_STATUS_LINES}
+          currency={r.currency}
+          loading={isMilestoneStatusLoading}
+        />
+      ),
     },
     {
       title: 'Owner',
@@ -306,13 +322,6 @@ export default function ForecastPage() {
         const owner = typeof r.ownerId === 'string' ? null : (r.ownerId as any);
         return <Text style={{ fontSize: FONT_SIZE.sm }}>{owner?.name || '—'}</Text>;
       },
-    },
-    {
-      title: 'Created',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 100,
-      render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YY')}</Text>,
     },
     {
       title: '',
@@ -363,31 +372,31 @@ export default function ForecastPage() {
 
       {/* Summary strip */}
       <Row gutter={[10, 10]} style={{ marginBottom: 16 }}>
-        {[
-          { label: 'Total Forecast', value: total,     color: COLORS.primary },
-          { label: 'Signed',         value: signed,    color: COLORS.success },
-          {
-            label: 'Projected', value: projected, color: COLORS.purple,
-            note: [
-              carriedIn ? `incl. ${fmt(carriedIn)} carried in from earlier FYs` : '',
-              carriedOut ? `${fmt(carriedOut)} unsigned, carried to ${carriedOutTo}` : '',
-            ].filter(Boolean).join(' · '),
-          },
-        ].map((item) => (
-          <Col xs={8} key={item.label}>
-            <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
-              <Statistic
-                title={<span style={{ fontSize: FONT_SIZE.xs }}>{item.label}</span>}
-                value={item.value}
-                formatter={(v) => fmt(Number(v))}
-                valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
-              />
-              {'note' in item && item.note && (
-                <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>{item.note}</Text>
-              )}
-            </Card>
-          </Col>
-        ))}
+        <Col xs={24} sm={6}>
+          <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
+            <Statistic
+              title={<span style={{ fontSize: FONT_SIZE.xs }}>Total Forecasts</span>}
+              value={forecasts.length}
+              valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: COLORS.primary }}
+            />
+            <CurrencyAmounts totals={totalValue} color="rgba(0,0,0,0.45)" fontSize={FONT_SIZE.xs} />
+          </Card>
+        </Col>
+        <Col xs={24} sm={18}>
+          <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 4 }}>
+              Forecasts by status
+            </Text>
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 8 }}>
+              {statusCounts.map((item) => (
+                <div key={item.status}>
+                  <div style={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}>{item.count}</div>
+                  <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{item.label}</Text>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </Col>
       </Row>
 
       {/* Filters */}
@@ -395,26 +404,24 @@ export default function ForecastPage() {
         <Space wrap>
           <Select
             value={fy}
+            placeholder="All fiscal years"
+            allowClear
             onChange={setFy}
             style={{ width: 120 }}
             options={FY_OPTIONS.map((f) => ({ value: f, label: f }))}
           />
           <Select
             value={statusFilter}
-            placeholder="All statuses"
+            placeholder="All milestone statuses"
             allowClear
-            style={{ width: 240 }}
+            style={{ width: 200 }}
             onChange={setStatusFilter}
-            options={[
-              { value: 'forecast_projected',            label: 'Forecast Projected' },
-              { value: 'partial_sow_partial_projected', label: 'Partial SoW/Partial Projected' },
-              { value: 'partial_sow_partial_closed',    label: 'Partial SoW/Partial Closed' },
-              { value: 'forecast_cancelled',            label: 'Forecast Cancelled' },
-            ]}
+            loading={!!statusFilter && isMilestoneStatusLoading}
+            options={MILESTONE_STATUS_LINES.map(({ key, label }) => ({ value: key, label }))}
           />
           <Input
             prefix={<SearchOutlined />}
-            placeholder="Search customer, site or description…"
+            placeholder="Search customer, site, title or description…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             allowClear
@@ -441,7 +448,7 @@ export default function ForecastPage() {
           loading={isLoading}
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} forecasts` }}
           size="small"
-          scroll={{ x: 1050 }}
+          scroll={{ x: 1150 }}
           locale={{ emptyText: 'No forecasts found. Create your first forecast.' }}
         />
       </Card>
@@ -451,7 +458,7 @@ export default function ForecastPage() {
         forecast={selectedForecast}
         onClose={() => setDrawerOpen(false)}
         onSuccess={(savedFy) => {
-          if (savedFy !== fy) setFy(savedFy);
+          if (fy && savedFy && savedFy !== fy) setFy(savedFy);
           setDrawerOpen(false);
         }}
       />

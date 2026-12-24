@@ -233,7 +233,7 @@ export const buildInvoiceErrorWorkbook = (ref: InvoiceRefData, failed: FailedRow
 
 const EXPORT_HEADERS = [
   'Invoice #', 'Customer', 'Site', 'Invoice Date', 'Pay By', 'Currency',
-  'Invoice Value', 'Tax', 'Total', 'Status', 'Line Items', 'Outstanding', 'Created',
+  'Expected Amount', 'Tax', 'Received Amount', 'Status', 'Line Items', 'Outstanding', 'Created',
 ];
 
 export async function exportInvoices(invoices: Invoice[]): Promise<Blob> {
@@ -254,7 +254,7 @@ export async function exportInvoices(invoices: Invoice[]): Promise<Blob> {
       inv.currency ?? '',
       inv.invoiceValue ?? 0,
       inv.taxAmount ?? 0,
-      inv.totalAmount ?? 0,
+      inv.realizedAmount ?? 0,
       STATUS_EXPORT[inv.status] ?? inv.status,
       (inv.lineItems || []).length,
       inv.outstandingAmount ?? 0,

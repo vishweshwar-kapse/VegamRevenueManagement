@@ -23,6 +23,14 @@ export function fiscalQuarterOf(date: Date): FiscalQuarter {
   return FISCAL_QUARTERS[Math.floor(((date.getUTCMonth() + 9) % 12) / 3)];
 }
 
+/** Returns the last Friday of the UTC month containing date. */
+export function lastFridayOfMonth(date: Date): Date {
+  const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0));
+  const daysSinceFriday = (lastDay.getUTCDay() + 2) % 7;
+  lastDay.setUTCDate(lastDay.getUTCDate() - daysSinceFriday);
+  return lastDay;
+}
+
 export function fyDateRangeUTC(fy: string): { start: Date; end: Date } {
   const startYY = parseInt(fy.replace('FY', '').split('-')[0], 10);
   const startYear = startYY < 50 ? 2000 + startYY : 1900 + startYY;

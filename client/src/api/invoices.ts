@@ -5,6 +5,32 @@ export interface InvoiceLineItemPayload {
   poId: string;
   description?: string;
   amount: number;
+  receivedAmount?: number;
+  milestoneAllocations?: {
+    sowId: string;
+    sowMilestoneId: string;
+    amount: number;
+    receivedAmount?: number;
+    receivedDate?: string | null;
+  }[];
+}
+
+export interface InvoiceMilestoneAllocationPayload {
+  poId: string;
+  amount: number;
+  milestoneAllocations: {
+    sowId: string;
+    sowMilestoneId: string;
+    amount: number;
+  }[];
+}
+
+export interface InvoiceReceiptPayload {
+  poId: string;
+  sowId: string;
+  sowMilestoneId: string;
+  receivedAmount: number;
+  receivedDate?: string | null;
 }
 
 export interface CreateInvoicePayload {
@@ -39,6 +65,12 @@ export const invoicesApi = {
 
   update: (id: string, payload: Partial<CreateInvoicePayload>) =>
     apiClient.put<ApiResponse<Invoice>>(`/invoices/${id}`, payload),
+
+  updateMilestoneAllocations: (id: string, lineItems: InvoiceMilestoneAllocationPayload[]) =>
+    apiClient.put<ApiResponse<Invoice>>(`/invoices/${id}/milestone-allocations`, { lineItems }),
+
+  updateReceivedAmounts: (id: string, receipts: InvoiceReceiptPayload[]) =>
+    apiClient.put<ApiResponse<Invoice>>(`/invoices/${id}/received-amounts`, { receipts }),
 
   issue: (id: string) =>
     apiClient.post<ApiResponse<Invoice>>(`/invoices/${id}/issue`),

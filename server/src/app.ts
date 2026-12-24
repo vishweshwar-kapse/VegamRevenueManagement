@@ -13,8 +13,11 @@ import sowRoutes from './routes/sows';
 import poRoutes from './routes/pos';
 import invoiceRoutes from './routes/invoices';
 import dashboardRoutes from './routes/dashboard';
+import reportRoutes from './routes/reports';
 import entityRoutes from './routes/entities';
 import currencyRateRoutes from './routes/currencyRates';
+import activityLogRoutes from './routes/activityLogs';
+import expenseRoutes from './routes/expenses';
 import { errorHandler, notFound } from './middleware/errorHandler';
 
 const app = express();
@@ -62,18 +65,20 @@ app.use('/api/customers', customerRoutes);
 app.use('/api/customer-plants', customerPlantRoutes);
 app.use('/api/entities', entityRoutes);
 app.use('/api/currency-rates', currencyRateRoutes);
+app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/forecasts', forecastRoutes);
 app.use('/api/sows', sowRoutes);
 app.use('/api/pos', poRoutes);
 app.use('/api/invoices', invoiceRoutes);
+app.use('/api/expenses', expenseRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/reports', reportRoutes);
 
 // TODO: Register these routes as they are built
 // app.use('/api/payments', paymentRoutes);
 // app.use('/api/cashflow', cashflowRoutes);
 // app.use('/api/references', referenceRoutes);
 // app.use('/api/bulk-upload', bulkUploadRoutes);
-// app.use('/api/reports', reportRoutes);
 // app.use('/api/dashboard', dashboardRoutes);
 
 // Serve the React build in production (single-origin: client + API on one port)

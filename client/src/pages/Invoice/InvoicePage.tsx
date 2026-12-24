@@ -5,7 +5,6 @@ import {
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined,
-  DownloadOutlined, SendOutlined, StopOutlined, FileTextOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
@@ -24,9 +23,25 @@ import {
   exportInvoices, payloadToFailedRow,
 } from '@/utils/invoiceBulk';
 import InvoiceFormDrawer from './InvoiceFormDrawer';
+import { CurrencyAmounts, CurrencyTotal, sumByCurrency } from '@/components/CurrencyTotals/CurrencyTotals';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
+
+const unique = (values: (string | undefined)[]): string[] =>
+  Array.from(new Set(values.filter((value): value is string => !!value)));
+
+/** The milestones an invoice bills, with the SoW each belongs to. */
+const billedMilestones = (invoice: Invoice) =>
+  (invoice.lineItems || []).flatMap((line) => (line.milestoneAllocations || []).map((item) => {
+    const sow = typeof item.sowId === 'string' ? undefined : item.sowId;
+    return {
+      key: item.sowMilestoneId,
+      sow,
+      milestone: sow?.milestones?.find((milestone) => milestone._id === item.sowMilestoneId),
+      amount: item.amount,
+    };
+  }));
 
 export default function InvoicePage() {
   const screens = useBreakpoint();
@@ -60,42 +75,16 @@ export default function InvoicePage() {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['invoices'] });
     qc.invalidateQueries({ queryKey: ['pos'] });
+    qc.invalidateQueries({ queryKey: ['forecast-milestone-breakdown'] });
+    qc.invalidateQueries({ queryKey: ['forecasts'] });
+    qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
   };
-
-  const issueMutation = useMutation({
-    mutationFn: (id: string) => invoicesApi.issue(id),
-    onSuccess: () => { message.success('Invoice issued'); invalidate(); },
-    onError: (e: any) => message.error(e?.response?.data?.message || 'Failed to issue invoice'),
-  });
-
-  const cancelMutation = useMutation({
-    mutationFn: (id: string) => invoicesApi.cancel(id),
-    onSuccess: () => { message.success('Invoice cancelled'); invalidate(); },
-    onError: (e: any) => message.error(e?.response?.data?.message || 'Failed to cancel invoice'),
-  });
 
   const removeMutation = useMutation({
     mutationFn: (id: string) => invoicesApi.deactivate(id),
     onSuccess: () => { message.success('Invoice removed'); invalidate(); },
     onError: (e: any) => message.error(e?.response?.data?.message || 'Failed to remove invoice'),
   });
-
-  const handleDownload = async (inv: Invoice) => {
-    try {
-      const resp = await invoicesApi.downloadPdf(inv._id);
-      const blob = new Blob([resp.data as any], { type: 'application/pdf' });
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${inv.invoiceNumber}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
-    } catch {
-      message.error('Could not download the PDF');
-    }
-  };
 
   const openCreate = () => { setSelectedInvoice(null); setDrawerOpen(true); };
   const openEdit = (inv: Invoice) => { setSelectedInvoice(inv); setDrawerOpen(true); };
@@ -186,11 +175,15 @@ export default function InvoicePage() {
     }
   };
 
-  const totalBilled = invoices
-    .filter((i) => i.status !== 'cancelled' && i.status !== 'draft')
-    .reduce((s, i) => s + (i.totalAmount || 0), 0);
+  // Kept apart per currency: amounts are never converted for display.
+  const totalBilled: CurrencyTotal[] = sumByCurrency(
+    invoices.filter((i) => i.status !== 'cancelled' && i.status !== 'draft'),
+    (i) => i.currency,
+    (i) => i.totalAmount || 0,
+  );
   const drafts = invoices.filter((i) => i.status === 'draft').length;
-  const outstanding = invoices.reduce((s, i) => s + (i.outstandingAmount || 0), 0);
+  const outstanding: CurrencyTotal[] = sumByCurrency(invoices, (i) => i.currency, (i) => i.outstandingAmount || 0)
+    .filter((total) => total.amount !== 0);
 
   const columns = [
     {
@@ -201,40 +194,90 @@ export default function InvoicePage() {
       render: (n: string) => <Text code style={{ fontSize: FONT_SIZE.sm }}>{n}</Text>,
     },
     {
-      title: 'Customer',
+      title: 'Customer / Site',
       key: 'customer',
+      width: 170,
       render: (_: unknown, r: Invoice) => {
         const customer = typeof r.customerId === 'string' ? null : r.customerId as Customer;
-        return <Text strong style={{ fontSize: FONT_SIZE.md }}>{customer?.name || '—'}</Text>;
+        const plant = typeof r.plantId === 'string' ? null : r.plantId as CustomerPlant;
+        return (
+          <div>
+            <Text strong style={{ fontSize: FONT_SIZE.md }}>{customer?.name || '—'}</Text>
+            {plant && (
+              <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
+                {plant.plantName} · {plant.plantCode}
+              </Text>
+            )}
+          </div>
+        );
       },
     },
     {
-      title: 'POs',
-      key: 'pos',
-      width: 80,
-      align: 'center' as const,
-      render: (_: unknown, r: Invoice) => (
-        <Tag icon={<FileTextOutlined />}>{r.lineItems?.length || 0}</Tag>
-      ),
+      title: 'Linked PO / SoW / Forecast',
+      key: 'links',
+      width: 215,
+      render: (_: unknown, r: Invoice) => {
+        const poNumbers = unique((r.lineItems || []).map((line) =>
+          line.poNumber || (typeof line.poId === 'string' ? '' : line.poId.poNumber)));
+        const sows = billedMilestones(r).map((item) => item.sow);
+        const links: [string, string[], string | undefined][] = [
+          ['PO', poNumbers, undefined],
+          ['SoW', unique(sows.map((sow) => sow?.sowId)), undefined],
+          ['Forecast', unique(sows.map((sow) =>
+            sow?.forecastId && typeof sow.forecastId !== 'string' ? sow.forecastId.forecastId : undefined)), 'blue'],
+        ];
+        return (
+          <Space direction="vertical" size={2}>
+            {links.map(([label, values, color]) => (
+              <Space key={label} wrap size={[4, 4]}>
+                <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{label}</Text>
+                {values.length
+                  ? values.map((value) => <Tag key={value} color={color}>{value}</Tag>)
+                  : <Text type="secondary">—</Text>}
+              </Space>
+            ))}
+          </Space>
+        );
+      },
+    },
+    {
+      title: 'Payment Milestones',
+      key: 'milestones',
+      width: 215,
+      render: (_: unknown, r: Invoice) => {
+        const items = billedMilestones(r);
+        if (items.length === 0) return <Text type="secondary">Not allocated</Text>;
+        return items.map(({ key, milestone, amount }) => (
+          <div key={key}>
+            <Text style={{ fontSize: FONT_SIZE.sm }}>
+              {milestone?.forecastMilestoneId || milestone?.milestoneNo || '—'}
+            </Text>
+            <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
+              {fmt(amount, r.currency)}
+              {milestone && amount < milestone.amount - 0.01 && ` of ${fmt(milestone.amount, r.currency)}`}
+            </Text>
+          </div>
+        ));
+      },
     },
     {
       title: 'Invoice Date',
       dataIndex: 'invoiceDate',
       key: 'invoiceDate',
-      width: 110,
+      width: 100,
       render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YY')}</Text>,
     },
     {
-      title: 'Pay By',
+      title: 'Payment Due Date',
       dataIndex: 'payByDate',
       key: 'payByDate',
       width: 110,
       render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YY')}</Text>,
     },
     {
-      title: 'Total',
-      dataIndex: 'totalAmount',
-      key: 'totalAmount',
+      title: 'Expected Amount',
+      dataIndex: 'invoiceValue',
+      key: 'invoiceValue',
       width: 130,
       align: 'right' as const,
       render: (v: number, r: Invoice) => (
@@ -242,10 +285,20 @@ export default function InvoicePage() {
       ),
     },
     {
+      title: 'Received Amount',
+      dataIndex: 'realizedAmount',
+      key: 'realizedAmount',
+      width: 130,
+      align: 'right' as const,
+      render: (v: number, r: Invoice) => (
+        <Text strong style={{ fontSize: FONT_SIZE.md, color: COLORS.success }}>{fmt(v || 0, r.currency)}</Text>
+      ),
+    },
+    {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 130,
+      width: 120,
       render: (s: InvoiceStatus) => (
         <Tag color={INVOICE_STATUS_COLORS[s]}>{INVOICE_STATUS_LABELS[s]}</Tag>
       ),
@@ -253,60 +306,26 @@ export default function InvoicePage() {
     {
       title: '',
       key: 'actions',
-      width: 170,
+      width: 80,
       render: (_: unknown, r: Invoice) => {
-        const isDraft = r.status === 'draft';
-        const isCancellable = ['issued', 'partial', 'overdue'].includes(r.status);
-        const hasPdf = r.status !== 'draft' && r.status !== 'cancelled';
+        const removable = r.status === 'draft' || r.status === 'cancelled';
         return (
           <Space size={4}>
-            {isDraft && (
-              <Tooltip title="Edit">
-                <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-              </Tooltip>
-            )}
-            {isDraft && (
-              <Tooltip title="Issue (generate PDF)">
-                <Popconfirm
-                  title="Issue this invoice?"
-                  description="The PDF will be generated and the linked POs drawn down."
-                  onConfirm={() => issueMutation.mutate(r._id)}
-                  okText="Issue"
-                >
-                  <Button size="small" type="primary" icon={<SendOutlined />} loading={issueMutation.isPending} />
-                </Popconfirm>
-              </Tooltip>
-            )}
-            {hasPdf && (
-              <Tooltip title="Download PDF">
-                <Button size="small" icon={<DownloadOutlined />} onClick={() => handleDownload(r)} />
-              </Tooltip>
-            )}
-            {isCancellable && (
-              <Tooltip title="Cancel">
-                <Popconfirm
-                  title="Cancel this invoice?"
-                  description="PO drawdown will be reversed."
-                  onConfirm={() => cancelMutation.mutate(r._id)}
-                  okText="Cancel invoice"
-                  okButtonProps={{ danger: true }}
-                >
-                  <Button size="small" danger icon={<StopOutlined />} />
-                </Popconfirm>
-              </Tooltip>
-            )}
-            {(isDraft || r.status === 'cancelled') && (
-              <Tooltip title="Remove">
-                <Popconfirm
-                  title="Remove this invoice?"
-                  onConfirm={() => removeMutation.mutate(r._id)}
-                  okText="Remove"
-                  okButtonProps={{ danger: true }}
-                >
-                  <Button size="small" danger icon={<DeleteOutlined />} />
-                </Popconfirm>
-              </Tooltip>
-            )}
+            <Tooltip title="Edit">
+              <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
+            </Tooltip>
+            <Tooltip title={removable ? 'Remove' : 'Only draft or cancelled invoices can be removed. Cancel it from its drawer first.'}>
+              <Popconfirm
+                title="Remove this invoice?"
+                description="This action cannot be undone."
+                disabled={!removable}
+                onConfirm={() => removeMutation.mutate(r._id)}
+                okText="Remove"
+                okButtonProps={{ danger: true }}
+              >
+                <Button size="small" danger disabled={!removable} icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </Tooltip>
           </Space>
         );
       },
@@ -338,18 +357,24 @@ export default function InvoicePage() {
       {/* Summary strip */}
       <Row gutter={[10, 10]} style={{ marginBottom: 16 }}>
         {[
-          { label: 'Billed (issued)', value: totalBilled, color: COLORS.primary, isCurrency: true },
-          { label: 'Outstanding',     value: outstanding, color: COLORS.purple,  isCurrency: true },
+          { label: 'Billed (issued)', value: totalBilled as number | CurrencyTotal[], color: COLORS.primary },
+          { label: 'Outstanding',     value: outstanding as number | CurrencyTotal[], color: COLORS.purple },
           { label: 'Drafts',          value: drafts,      color: COLORS.success },
         ].map((item) => (
           <Col xs={8} key={item.label}>
             <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
-              <Statistic
-                title={<span style={{ fontSize: FONT_SIZE.xs }}>{item.label}</span>}
-                value={item.value}
-                formatter={item.isCurrency ? (v) => fmt(Number(v)) : undefined}
-                valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
-              />
+              {Array.isArray(item.value) ? (
+                <>
+                  <div style={{ fontSize: FONT_SIZE.xs, color: 'rgba(0,0,0,0.45)', marginBottom: 4 }}>{item.label}</div>
+                  <CurrencyAmounts totals={item.value} color={item.color} fontSize={isMobile ? FONT_SIZE.lg : FONT_SIZE.xl} />
+                </>
+              ) : (
+                <Statistic
+                  title={<span style={{ fontSize: FONT_SIZE.xs }}>{item.label}</span>}
+                  value={item.value}
+                  valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
+                />
+              )}
             </Card>
           </Col>
         ))}
@@ -402,7 +427,7 @@ export default function InvoicePage() {
           loading={isLoading}
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} invoices` }}
           size="small"
-          scroll={{ x: 1040 }}
+          scroll={{ x: 1410 }}
           locale={{ emptyText: 'No invoices found. Raise your first invoice.' }}
         />
       </Card>
@@ -413,6 +438,7 @@ export default function InvoicePage() {
         onClose={() => setDrawerOpen(false)}
         onSuccess={() => setDrawerOpen(false)}
       />
+
     </div>
   );
 }

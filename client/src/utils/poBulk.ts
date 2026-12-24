@@ -19,16 +19,15 @@ export const TEMPLATE_HEADERS = [
   'PO Value',
   'SOW ID',
   'Allocation Amount',
-  'Milestones',
   'Notes',
 ] as const;
 
 const COL = {
   poNumber: 1, customerCode: 2, siteCode: 3, poDate: 4, poValue: 5,
-  sowId: 6, allocAmount: 7, milestones: 8, notes: 9,
+  sowId: 6, allocAmount: 7, notes: 8,
 } as const;
 
-const WIDTHS = [16, 16, 16, 14, 14, 16, 16, 30, 28];
+const WIDTHS = [16, 16, 16, 14, 14, 16, 16, 28];
 const SHEET_NAME = 'POs';
 
 export interface PoRefData {
@@ -186,7 +185,6 @@ export async function parseAndValidate(file: File, ref: PoRefData): Promise<Pars
         poDate,
         poValue,
         allocations: [{ sowId: sow!._id, amount: allocAmount }],
-        milestones: get(COL.milestones) || undefined,
         notes: get(COL.notes) || undefined,
       },
     });
@@ -207,7 +205,7 @@ export function payloadToFailedRow(payload: CreatePOPayload, ref: PoRefData, mes
       payload.poNumber, customer?.code ?? '', plant?.plantCode ?? '',
       payload.poDate, payload.poValue,
       sow?.sowId ?? '', alloc?.amount ?? '',
-      payload.milestones ?? '', payload.notes ?? '',
+      payload.notes ?? '',
     ],
     errors: [{ col: COL.poNumber, message }],
   };
