@@ -83,6 +83,8 @@ export default function ForecastPage() {
     queryKey: ['forecasts', fy],
     queryFn: () => forecastsApi.list({ fy, limit: 200 }),
     enabled: isForecastUser,
+    // Statuses follow SoWs, POs and invoices, so load them afresh on each visit.
+    staleTime: 0,
   });
 
   const rawForecasts: Forecast[] = (data?.data as any)?.data || [];

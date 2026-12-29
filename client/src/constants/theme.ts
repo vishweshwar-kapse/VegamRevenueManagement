@@ -35,7 +35,7 @@ export const FORECAST_STATUS_COLORS: Record<ForecastStatus, string> = {
 
 export const FORECAST_STATUS_LABELS: Record<ForecastStatus, string> = {
   forecast_projected:            'Forecast Projected',
-  fc_partial_projected_signed:   'FC Partial Projected / Signed',
+  fc_partial_projected_signed:   'FC Projected / Signed',
   forecast_signed:               'Forecast Signed',
   forecast_cancelled:            'Forecast Cancelled',
 };

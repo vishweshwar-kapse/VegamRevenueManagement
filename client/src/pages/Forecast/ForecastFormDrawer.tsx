@@ -1151,7 +1151,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
             label="Status"
             style={{ flex: 1 }}
             initialValue="forecast_projected"
-            tooltip="Set from the milestones: Projected while all are at Forecast or SoW, Signed once all are on a PO or invoice, Partial in between. Only Cancelled is chosen by hand."
+            tooltip="Set from the milestones: Projected while all are at Forecast or SoW, Signed once all are on a PO or invoice, FC Projected / Signed in between. Only Cancelled is chosen by hand."
           >
             <Select
               options={[

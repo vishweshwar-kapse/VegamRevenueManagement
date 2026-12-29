@@ -58,7 +58,7 @@ export interface ForecastRefData {
 
 const STATUS_LABELS: Record<ForecastStatus, string> = {
   forecast_projected: 'Forecast Projected',
-  fc_partial_projected_signed: 'FC Partial Projected / Signed',
+  fc_partial_projected_signed: 'FC Projected / Signed',
   forecast_signed: 'Forecast Signed',
   forecast_cancelled: 'Forecast Cancelled',
 };
@@ -72,6 +72,7 @@ const STATUS_BY_INPUT: Record<string, ForecastStatus> = (() => {
   });
   m['partial_sow_partial_projected'] = 'fc_partial_projected_signed';
   m['partial sow/partial projected'] = 'fc_partial_projected_signed';
+  m['fc partial projected / signed'] = 'fc_partial_projected_signed'; // earlier label
   m['partial_sow_partial_closed'] = 'forecast_signed';
   m['partial sow/partial closed'] = 'forecast_signed';
   return m;

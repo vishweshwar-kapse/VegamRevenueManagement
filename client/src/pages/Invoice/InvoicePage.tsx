@@ -302,14 +302,14 @@ export default function InvoicePage() {
       render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YY')}</Text>,
     },
     {
-      title: 'Payment Due Date',
+      title: <>Payment<br />Due Date</>,
       dataIndex: 'payByDate',
       key: 'payByDate',
-      width: 110,
+      width: 95,
       render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YY')}</Text>,
     },
     {
-      title: 'Expected Amount',
+      title: 'Expected Amt',
       dataIndex: 'invoiceValue',
       key: 'invoiceValue',
       width: 130,
@@ -319,7 +319,7 @@ export default function InvoicePage() {
       ),
     },
     {
-      title: 'Received Amount',
+      title: 'Received Amt',
       dataIndex: 'realizedAmount',
       key: 'realizedAmount',
       width: 130,

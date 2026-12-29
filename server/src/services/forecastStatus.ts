@@ -7,7 +7,7 @@ import { recordStatusChange } from './statusActivity';
 /**
  * A Forecast's status follows where its milestone amounts are today:
  *  - Forecast Projected: every amount is still at the Forecast or SoW stage;
- *  - FC Partial Projected / Signed: some amounts are on a PO or invoice, some are not;
+ *  - FC Projected / Signed: some amounts are on a PO or invoice, some are not;
  *  - Forecast Signed: every amount is on a PO or invoice.
  * A milestone split between stages counts in both. A Draft SoW counts as Forecast, and
  * milestones of a cancelled SoW are left out. Forecast Cancelled is only ever set by a
