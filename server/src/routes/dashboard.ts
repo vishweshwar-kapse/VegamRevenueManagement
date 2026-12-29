@@ -11,6 +11,7 @@ import { buildForecastFyView, belongsToFy } from '../services/forecastCarryOver'
 import { createCurrencyConverter, CurrencyConverter, monthKeyOf, monthLabel } from '../services/currencyConversion';
 import { overdueState, receiptsOf } from '../services/receipts';
 import { currentSOWStatus } from '../services/forecastMilestoneBreakdown';
+import StatusActivity from '../models/StatusActivity';
 
 const router = Router();
 router.use(protect);
@@ -68,8 +69,8 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     // ── Tile 1 · Revenue Outlook ──────────────────────────────────────────────
     // Revenue expected to be recognized in the FY, each amount at its latest stage
     // and counted once:
-    //  - SoW milestones of SoWs that are not cancelled (with or without a forecast),
-    //    at the SoW milestone's recognition date;
+    //  - SoW milestones of SoWs that are not cancelled and whose forecast is not
+    //    cancelled, at the SoW milestone's recognition date;
     //  - forecast milestone amounts not yet taken up by such a SoW milestone, at the
     //    forecast's recognition date. Cancelled forecasts are left out, and so are
     //    forecast milestones mapped to a cancelled SoW;
@@ -80,6 +81,11 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     const outlookSows = await SOW.find({ isActive: true, ...siteFilter })
       .select('forecastId status signedValue currency milestones').lean();
     const forecastCurrencyOf = new Map(allForecasts.map((f) => [String(f._id), f.currency]));
+    const cancelledForecastIds = new Set(allForecasts
+      .filter((f) => f.status === 'forecast_cancelled')
+      .map((f) => String(f._id)));
+    // Every SoW, PO and invoice sits under a forecast, so the tile counts forecasts.
+    const outlookForecastIds = new Set<string>();
 
     const qTotals = { q1: 0, q2: 0, q3: 0, q4: 0 };
     const addOutlook = (amount: number, currency: string | undefined, date: Date | string) => {
@@ -90,7 +96,8 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     const cancelledMilestones = new Set<string>();         // forecast milestones on a cancelled SoW
     const forecastsWithSow = new Set<string>();
     for (const sow of outlookSows) {
-      const cancelled = currentSOWStatus(sow as any) === 'cancelled';
+      const cancelled = currentSOWStatus(sow as any) === 'cancelled'
+        || (!!sow.forecastId && cancelledForecastIds.has(String(sow.forecastId)));
       if (!cancelled && sow.forecastId) forecastsWithSow.add(String(sow.forecastId));
       for (const m of sow.milestones || []) {
         const key = sow.forecastId && m.forecastMilestoneId ? `${sow.forecastId}:${m.forecastMilestoneId}` : undefined;
@@ -102,10 +109,10 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
         if (key) coveredBySow.set(key, (coveredBySow.get(key) || 0) + amount);
         if (amount <= 0 || !m.recognitionDate || !inFy(m.recognitionDate)) continue;
         addOutlook(amount, sow.currency || (sow.forecastId ? forecastCurrencyOf.get(String(sow.forecastId)) : undefined), m.recognitionDate);
+        if (sow.forecastId) outlookForecastIds.add(String(sow.forecastId));
       }
     }
 
-    const outlookForecastIds = new Set<string>();
     for (const forecast of outlookForecasts) {
       if (forecast.revenueEntries?.length) {
         for (const entry of forecast.revenueEntries) {
@@ -323,6 +330,46 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
         message: `${draftInvoiceCount} draft invoice${draftInvoiceCount > 1 ? 's' : ''} pending issue`,
         count: draftInvoiceCount,
         link: '/invoices?status=draft',
+      });
+    }
+
+    // Forecasts, SoWs, POs and invoices cancelled in the last 30 days that are still
+    // cancelled, one line for each kind.
+    const CANCELLED_DAYS = 30;
+    const cancelledSince = new Date(startOfToday.getTime() - CANCELLED_DAYS * 24 * 60 * 60 * 1000);
+    const cancellations = await StatusActivity.find({
+      entityType: { $in: ['forecast', 'sow', 'po', 'invoice'] },
+      newStatus: { $in: ['cancelled', 'forecast_cancelled'] },
+      changedAt: { $gte: cancelledSince },
+      ...siteFilter,
+    }).select('entityType entityId').lean();
+    const cancelledKinds = [
+      { type: 'forecast', model: Forecast as any, status: 'forecast_cancelled', noun: 'forecast', link: '/forecast?status=forecast_cancelled', number: 'forecastId',
+        action: 'Its amounts are left out of Revenue Outlook and Cashflow. Reopen it if it was cancelled by mistake' },
+      { type: 'sow', model: SOW as any, status: 'cancelled', noun: 'SoW', link: '/sow?status=cancelled', number: 'sowId',
+        action: 'Its milestones are left out of Revenue Outlook and Cashflow, and its POs were cancelled with it' },
+      { type: 'po', model: PO as any, status: 'cancelled', noun: 'PO', link: '/po?status=cancelled', number: 'poNumber',
+        action: 'Its amounts are left out of Revenue Recognized. Raise a new PO if the work goes ahead' },
+      { type: 'invoice', model: Invoice as any, status: 'cancelled', noun: 'invoice', link: '/invoices?status=cancelled', number: 'invoiceNumber',
+        action: 'Raise a new invoice if its milestones are still to be billed' },
+    ] as const;
+    for (const kind of cancelledKinds) {
+      const ids = [...new Set(cancellations.filter((c) => c.entityType === kind.type).map((c) => String(c.entityId)))];
+      if (ids.length === 0) continue;
+      const stillCancelled: Record<string, string>[] = await kind.model.find({
+        _id: { $in: ids },
+        isActive: true,
+        status: kind.status,
+      }).select(kind.number).lean();
+      if (stillCancelled.length === 0) continue;
+      const numbers = stillCancelled.map((record) => record[kind.number]).filter(Boolean);
+      const shown = numbers.slice(0, 5).join(', ') + (numbers.length > 5 ? `, and ${numbers.length - 5} more` : '');
+      alerts.push({
+        severity: 'warning',
+        message: `${plural(stillCancelled.length, kind.noun)} cancelled in the last ${CANCELLED_DAYS} days: ${shown}`,
+        count: stillCancelled.length,
+        link: kind.link,
+        action: kind.action,
       });
     }
 

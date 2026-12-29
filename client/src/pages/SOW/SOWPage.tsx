@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Card, Table, Button, Space, Typography, Select, Input, Statistic, Tag,
   Row, Col, Popconfirm, Tooltip, message, Grid, Empty, Modal,
@@ -61,7 +62,14 @@ export default function SOWPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedSOW, setSelectedSOW] = useState<SOW | null>(null);
-  const [statusFilter, setStatusFilter] = useState<SOWStatus | undefined>(undefined);
+  // Links such as /sow?status=cancelled open with that status filter.
+  const [searchParams] = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState<SOWStatus | undefined>(() => {
+    const requested = searchParams.get('status');
+    return requested && ['draft', 'submitted', 'signed', 'cancelled'].includes(requested)
+      ? requested as SOWStatus
+      : undefined;
+  });
   const [fyFilter, setFyFilter] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState('');
 

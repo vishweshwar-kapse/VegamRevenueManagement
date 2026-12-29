@@ -68,10 +68,10 @@ app.use('/api/entities', entityRoutes);
 app.use('/api/currency-rates', currencyRateRoutes);
 app.use('/api/activity-logs', activityLogRoutes);
 // Forecast statuses follow their milestones, so they are brought up to date after each change.
-app.use('/api/forecasts', syncForecastStatusesAfterWrite, forecastRoutes);
-app.use('/api/sows', syncForecastStatusesAfterWrite, sowRoutes);
-app.use('/api/pos', syncForecastStatusesAfterWrite, poRoutes);
-app.use('/api/invoices', syncForecastStatusesAfterWrite, invoiceRoutes);
+app.use('/api/forecasts', syncForecastStatusesAfterWrite('forecast'), forecastRoutes);
+app.use('/api/sows', syncForecastStatusesAfterWrite('sow'), sowRoutes);
+app.use('/api/pos', syncForecastStatusesAfterWrite('po'), poRoutes);
+app.use('/api/invoices', syncForecastStatusesAfterWrite('invoice'), invoiceRoutes);
 app.use('/api/expenses', expenseRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/reports', reportRoutes);

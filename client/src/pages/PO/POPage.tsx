@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Card, Table, Button, Tag, Space, Typography, Select, Input, Statistic,
   Row, Col, Popconfirm, Tooltip, message, Grid, Empty, Modal,
@@ -50,7 +51,14 @@ export default function POPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedPO, setSelectedPO] = useState<PO | null>(null);
-  const [statusFilter, setStatusFilter] = useState<POStatus | undefined>(undefined);
+  // Links such as /po?status=cancelled open with that status filter.
+  const [searchParams] = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState<POStatus | undefined>(() => {
+    const requested = searchParams.get('status');
+    return requested && ['open', 'partial', 'closed', 'cancelled'].includes(requested)
+      ? requested as POStatus
+      : undefined;
+  });
   const [fyFilter, setFyFilter] = useState<string | undefined>(CURRENT_FY);
   const [search, setSearch] = useState('');
 

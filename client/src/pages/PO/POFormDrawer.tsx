@@ -590,7 +590,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
             name="status"
             label="Status"
             style={{ maxWidth: 420 }}
-            extra="Received, Partially Invoiced and Fully Invoiced follow the invoices raised against the PO. Choose Cancelled to cancel it, or Received to reinstate a cancelled PO."
+            extra="PO Received, Partially Invoiced and Fully Invoiced follow the invoiced milestones. Choose PO Cancelled to cancel it, or PO Received to reinstate a cancelled PO."
           >
             <Select
               optionLabelProp="label"

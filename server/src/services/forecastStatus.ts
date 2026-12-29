@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import { NextFunction, Request, Response } from 'express';
 import Forecast, { ForecastStatus } from '../models/Forecast';
+import SOW from '../models/SOW';
+import PO from '../models/PO';
+import Invoice from '../models/Invoice';
 import { ForecastMilestoneStatus, buildMilestoneStatusSummaries } from './forecastMilestoneBreakdown';
 import { recordStatusChange } from './statusActivity';
 
@@ -65,23 +68,101 @@ export async function syncForecastStatuses(options: {
   return result;
 }
 
+type RecordKind = 'forecast' | 'sow' | 'po' | 'invoice';
+type Refs = Record<RecordKind, Set<string>>;
+
+const emptyRefs = (): Refs => ({ forecast: new Set(), sow: new Set(), po: new Set(), invoice: new Set() });
+const idOf = (value: unknown): string | undefined => {
+  const id = value && typeof value === 'object' && '_id' in value ? (value as { _id: unknown })._id : value;
+  return id && mongoose.isValidObjectId(id) ? String(id) : undefined;
+};
+const addId = (set: Set<string>, value: unknown) => {
+  const id = idOf(value);
+  if (id) set.add(id);
+};
+
+/** The records a request body or response names, by the links each kind of record holds. */
+function collectRefs(refs: Refs, kind: RecordKind, data: any, withOwnId: boolean): void {
+  for (const record of Array.isArray(data) ? data : [data]) {
+    if (!record || typeof record !== 'object') continue;
+    if (withOwnId) addId(refs[kind], record._id);
+    addId(refs.forecast, record.forecastId);
+    for (const allocation of Array.isArray(record.allocations) ? record.allocations : []) {
+      addId(refs.sow, allocation?.sowId);
+    }
+    for (const line of Array.isArray(record.lineItems) ? record.lineItems : []) {
+      addId(refs.po, line?.poId);
+      for (const item of Array.isArray(line?.milestoneAllocations) ? line.milestoneAllocations : []) {
+        addId(refs.sow, item?.sowId);
+      }
+    }
+  }
+}
+
+/** The Forecasts above the given records: invoice → PO → SoW → Forecast. */
+async function forecastsAbove(refs: Refs): Promise<Set<string>> {
+  const forecastIds = new Set(refs.forecast);
+  const sowIds = new Set(refs.sow);
+  const poIds = new Set(refs.po);
+  if (refs.invoice.size) {
+    const invoices = await Invoice.find({ _id: { $in: [...refs.invoice] } })
+      .select('lineItems.poId lineItems.milestoneAllocations.sowId').lean();
+    for (const invoice of invoices) {
+      for (const line of invoice.lineItems || []) {
+        addId(poIds, line.poId);
+        for (const item of line.milestoneAllocations || []) addId(sowIds, item.sowId);
+      }
+    }
+  }
+  if (poIds.size) {
+    const pos = await PO.find({ _id: { $in: [...poIds] } }).select('allocations.sowId').lean();
+    for (const po of pos) for (const allocation of po.allocations || []) addId(sowIds, allocation.sowId);
+  }
+  if (sowIds.size) {
+    const sows = await SOW.find({ _id: { $in: [...sowIds] } }).select('forecastId').lean();
+    for (const sow of sows) addId(forecastIds, sow.forecastId);
+  }
+  return forecastIds;
+}
+
 /**
  * Mount before the Forecast, SoW, PO and invoice routers: once a change succeeds, and
- * before its response is sent, Forecast statuses are brought in line with it.
+ * before its response is sent, the statuses of the Forecasts it touches are brought in
+ * line with it. Those are found from the record in the path and the request, as they
+ * were before the change (a SoW moved to another Forecast still updates the old one),
+ * and from the saved record in the response. If none can be found, all are checked.
  */
-export function syncForecastStatusesAfterWrite(req: Request, res: Response, next: NextFunction): void {
-  if (req.method === 'GET') {
+export function syncForecastStatusesAfterWrite(kind: RecordKind) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    // Reads, including POST /milestone-status, change nothing.
+    if (req.method === 'GET' || req.path.startsWith('/milestone-status')) {
+      next();
+      return;
+    }
+    let before = new Set<string>();
+    try {
+      const refs = emptyRefs();
+      addId(refs[kind], req.path.split('/')[1]);
+      collectRefs(refs, kind, req.body, false);
+      before = await forecastsAbove(refs);
+    } catch (error) {
+      console.error('Forecast status sync failed:', error);
+    }
+
+    const send = res.json.bind(res);
+    res.json = ((body?: any) => {
+      if (res.statusCode >= 400 || body?.success === false) return send(body);
+      const changedBy = (req as Request & { user?: { _id?: mongoose.Types.ObjectId } }).user?._id;
+      (async () => {
+        const refs = emptyRefs();
+        collectRefs(refs, kind, body?.data, true);
+        const touched = new Set([...before, ...await forecastsAbove(refs)]);
+        await syncForecastStatuses({ changedBy, forecastIds: touched.size ? [...touched] : undefined });
+      })()
+        .catch((error) => console.error('Forecast status sync failed:', error))
+        .finally(() => send(body));
+      return res;
+    }) as Response['json'];
     next();
-    return;
-  }
-  const send = res.json.bind(res);
-  res.json = ((body?: any) => {
-    if (res.statusCode >= 400 || body?.success === false) return send(body);
-    const changedBy = (req as Request & { user?: { _id?: mongoose.Types.ObjectId } }).user?._id;
-    syncForecastStatuses({ changedBy })
-      .catch((error) => console.error('Forecast status sync failed:', error))
-      .finally(() => send(body));
-    return res;
-  }) as Response['json'];
-  next();
+  };
 }

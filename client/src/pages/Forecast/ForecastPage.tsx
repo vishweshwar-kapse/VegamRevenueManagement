@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Card, Table, Button, Tag, Space, Typography, Select, Input, Statistic,
   Row, Col, Popconfirm, Tooltip, message, Grid, Empty, Modal,
@@ -76,7 +77,12 @@ export default function ForecastPage() {
   const [selectedForecast, setSelectedForecast] = useState<Forecast | null>(null);
   const [fy, setFy] = useState<string | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<keyof ForecastMilestoneStatus | undefined>(undefined);
-  const [forecastStatusFilter, setForecastStatusFilter] = useState<ForecastStatus | undefined>(undefined);
+  // Links such as /forecast?status=forecast_cancelled open with that status filter.
+  const [searchParams] = useSearchParams();
+  const [forecastStatusFilter, setForecastStatusFilter] = useState<ForecastStatus | undefined>(() => {
+    const requested = searchParams.get('status');
+    return requested && requested in FORECAST_STATUS_LABELS ? requested as ForecastStatus : undefined;
+  });
   const [search, setSearch] = useState('');
 
   const { data, isLoading, isError, refetch } = useQuery({

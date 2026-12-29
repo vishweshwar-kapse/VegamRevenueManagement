@@ -603,19 +603,51 @@ router.put(
       const { title, description, sowDate, status, milestones, notes, forecastId } = req.body;
       const previousStatus = sow.status;
 
+      // Cancelling a SoW cancels its POs too. A PO that has issued invoices, or that also
+      // covers a SoW that is not cancelled, cannot go with it, so the SoW stays as it is.
+      let posToCancel: mongoose.Types.ObjectId[] = [];
       if (status === 'cancelled' && previousStatus !== 'cancelled') {
         const livePOs = await PO.find({
           isActive: true,
           status: { $ne: 'cancelled' },
           'allocations.sowId': sow._id,
-        }).select('poNumber').lean();
-        if (livePOs.length > 0) {
+        }).select('poNumber allocations.sowId').lean();
+        const invoicedPOIds = new Set((await Invoice.find({
+          isActive: true,
+          status: { $in: ['issued', 'partial', 'paid', 'overdue'] },
+          'lineItems.poId': { $in: livePOs.map((po) => po._id) },
+        }).select('lineItems.poId').lean())
+          .flatMap((invoice) => (invoice.lineItems || []).map((line) => String(line.poId))));
+        const otherSOWIds = [...new Set(livePOs.flatMap((po) => (po.allocations || [])
+          .map((allocation) => String(allocation.sowId))
+          .filter((id) => id !== String(sow._id))))];
+        const liveOtherSOWs = new Map((await SOW.find({
+          _id: { $in: otherSOWIds },
+          isActive: true,
+          status: { $ne: 'cancelled' },
+        }).select('sowId').lean()).map((other) => [String(other._id), other.sowId]));
+
+        const problems: string[] = [];
+        for (const po of livePOs) {
+          if (invoicedPOIds.has(String(po._id))) {
+            problems.push(`PO ${po.poNumber} has issued invoices; cancel them first`);
+            continue;
+          }
+          const others = (po.allocations || [])
+            .map((allocation) => liveOtherSOWs.get(String(allocation.sowId)))
+            .filter((sowNumber): sowNumber is string => !!sowNumber);
+          if (others.length > 0) {
+            problems.push(`PO ${po.poNumber} also covers ${others.join(', ')}; take this SoW off the PO first`);
+          }
+        }
+        if (problems.length > 0) {
           res.status(409).json({
             success: false,
-            message: `A SoW with POs cannot be cancelled. Cancel these POs first: ${livePOs.map((po) => po.poNumber).join(', ')}`,
+            message: `This SoW cannot be cancelled with its POs. ${problems.join('. ')}.`,
           });
           return;
         }
+        posToCancel = livePOs.map((po) => po._id as mongoose.Types.ObjectId);
       }
 
       if (title !== undefined) sow.title = title;
@@ -823,6 +855,24 @@ router.put(
       }
 
       await sow.save();
+      for (const poId of posToCancel) {
+        const po = await PO.findById(poId);
+        if (!po || po.status === 'cancelled') continue;
+        const poPreviousStatus = po.status;
+        po.status = 'cancelled';
+        await po.save();
+        await recordStatusChange({
+          entityType: 'po',
+          entity: po,
+          previousStatus: poPreviousStatus,
+          changedBy: req.user?._id,
+          source: 'system',
+          remarks: `Cancelled with SoW ${sow.sowId}`,
+        });
+      }
+      if (posToCancel.length > 0) {
+        await recomputeSignedState([sow._id as mongoose.Types.ObjectId], req.user?._id);
+      }
       await recordStatusChange({
         entityType: 'sow',
         entity: sow,

@@ -59,10 +59,10 @@ export const SOW_STATUS_OPTIONS = (Object.keys(SOW_STATUS_LABELS) as SOWStatus[]
 
 // Stored values stay open/partial/closed/cancelled; these are the names users see.
 export const PO_STATUS_LABELS: Record<POStatus, string> = {
-  open:      'Received',
+  open:      'PO Received',
   partial:   'Partially Invoiced',
   closed:    'Fully Invoiced',
-  cancelled: 'Cancelled',
+  cancelled: 'PO Cancelled',
 };
 
 export const PO_STATUS_DESCRIPTIONS: Record<POStatus, string> = {
