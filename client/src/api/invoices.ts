@@ -1,5 +1,5 @@
 import apiClient from './client';
-import { Invoice, InvoiceStatus, ApiResponse } from '@/types';
+import { Invoice, InvoiceStatus, ApiResponse, ReceiptsAttention } from '@/types';
 
 export interface InvoiceLineItemPayload {
   poId: string;
@@ -10,9 +10,15 @@ export interface InvoiceLineItemPayload {
     sowId: string;
     sowMilestoneId: string;
     amount: number;
-    receivedAmount?: number;
-    receivedDate?: string | null;
+    receipts?: InvoiceReceiptEntry[];
   }[];
+}
+
+/** A receipt as sent to the server: amount, date (YYYY-MM-DD) and an optional note. */
+export interface InvoiceReceiptEntry {
+  amount: number;
+  date: string;
+  note?: string;
 }
 
 export interface InvoiceMilestoneAllocationPayload {
@@ -25,12 +31,12 @@ export interface InvoiceMilestoneAllocationPayload {
   }[];
 }
 
+/** All receipts for one milestone on the invoice (the full list replaces the saved one). */
 export interface InvoiceReceiptPayload {
   poId: string;
   sowId: string;
   sowMilestoneId: string;
-  receivedAmount: number;
-  receivedDate?: string | null;
+  receipts: InvoiceReceiptEntry[];
 }
 
 export interface CreateInvoicePayload {
@@ -49,6 +55,8 @@ export interface InvoiceListParams {
   status?: InvoiceStatus;
   customerId?: string;
   poId?: string;
+  /** Issued invoices, not fully paid, due for payment from today to this many days ahead. */
+  dueWithinDays?: number;
   page?: number;
   limit?: number;
 }
@@ -60,6 +68,10 @@ export const invoicesApi = {
   getById: (id: string) =>
     apiClient.get<ApiResponse<Invoice>>(`/invoices/${id}`),
 
+  /** Overdue and partly received invoices, receivables aging, and short receipts. */
+  receiptsAttention: () =>
+    apiClient.get<ApiResponse<ReceiptsAttention>>('/invoices/receipts-attention'),
+
   create: (payload: CreateInvoicePayload) =>
     apiClient.post<ApiResponse<Invoice>>('/invoices', payload),
 
@@ -69,8 +81,8 @@ export const invoicesApi = {
   updateMilestoneAllocations: (id: string, lineItems: InvoiceMilestoneAllocationPayload[]) =>
     apiClient.put<ApiResponse<Invoice>>(`/invoices/${id}/milestone-allocations`, { lineItems }),
 
-  updateReceivedAmounts: (id: string, receipts: InvoiceReceiptPayload[]) =>
-    apiClient.put<ApiResponse<Invoice>>(`/invoices/${id}/received-amounts`, { receipts }),
+  updateReceivedAmounts: (id: string, milestones: InvoiceReceiptPayload[]) =>
+    apiClient.put<ApiResponse<Invoice>>(`/invoices/${id}/received-amounts`, { milestones }),
 
   issue: (id: string) =>
     apiClient.post<ApiResponse<Invoice>>(`/invoices/${id}/issue`),

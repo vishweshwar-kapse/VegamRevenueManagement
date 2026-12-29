@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   Typography, Tag, Button, Tabs, Skeleton, Alert, Breadcrumb,
-  Descriptions, Grid, Space, Card,
+  Descriptions, Grid, Space, Card, Tooltip,
 } from 'antd';
 import {
   ArrowLeftOutlined, EditOutlined, TeamOutlined, ApartmentOutlined,
@@ -127,12 +127,15 @@ export default function CustomerDetailPage() {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-            <Button
-              icon={<ArrowLeftOutlined />}
-              size="small"
-              onClick={() => navigate('/admin/customers')}
-              style={{ marginTop: 2, flexShrink: 0 }}
-            />
+            <Tooltip title="Back to customers">
+              <Button
+                icon={<ArrowLeftOutlined />}
+                size="small"
+                aria-label="Back to customers"
+                onClick={() => navigate('/admin/customers')}
+                style={{ marginTop: 2, flexShrink: 0 }}
+              />
+            </Tooltip>
             <div>
               <Space wrap size={6}>
                 <Text code style={{ fontSize: 13 }}>{customer.code}</Text>
@@ -153,9 +156,9 @@ export default function CustomerDetailPage() {
             </div>
           </div>
 
-          <Button icon={<EditOutlined />} onClick={() => setEditDrawerOpen(true)}>
-            {!isMobile && 'Edit'}
-          </Button>
+          <Tooltip title="Edit customer">
+            <Button icon={<EditOutlined />} onClick={() => setEditDrawerOpen(true)} />
+          </Tooltip>
         </div>
       </Card>
 
@@ -195,7 +198,7 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
           title="Customer Information"
           size="small"
           column={{ xs: 1, sm: 2, md: 2, lg: 3 }}
-          extra={<Button size="small" icon={<EditOutlined />} onClick={onEdit}>Edit</Button>}
+          extra={<Tooltip title="Edit"><Button size="small" icon={<EditOutlined />} onClick={onEdit} /></Tooltip>}
         >
           <Descriptions.Item label="Code">
             <Text code>{customer.code}</Text>

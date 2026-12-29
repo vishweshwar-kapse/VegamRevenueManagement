@@ -6,7 +6,7 @@ import { invoicesApi } from '@/api/invoices';
 import { posApi } from '@/api/pos';
 import { sowsApi } from '@/api/sows';
 import { COLORS, FONT_SIZE } from '@/constants/theme';
-import { AllocationFigure, MilestoneDetails, milestoneDetailColumns, sowMilestoneDetails } from './milestoneTable';
+import { AllocationFigure, MilestoneDetails, invoiceMilestoneColumns, sowMilestoneDetails } from './milestoneTable';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -192,7 +192,7 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
   // Keep the figures on screen; on a phone they would cover the whole table.
   const pinned = isMobile ? undefined : 'right' as const;
   const columns = [
-    ...milestoneDetailColumns,
+    ...invoiceMilestoneColumns,
     {
       title: `Milestone Allocation (${currency})`,
       key: 'allocation',
@@ -300,7 +300,7 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
           : 'This invoice is issued, so its expected amounts cannot be changed.'}
         description={isEditable
           ? 'Check the amounts before saving: they cannot be changed afterwards. The invoice total and PDF stay the same.'
-          : 'To update a received amount, use the $ button in the invoice list.'}
+          : 'To record a received amount, close this view and press the pencil on that milestone in the invoice.'}
       />
       <Table<MilestoneRow>
         dataSource={milestoneRows}
@@ -308,21 +308,21 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
         loading={isLoading}
         pagination={false}
         size="small"
-        scroll={{ x: 1475 }}
+        scroll={{ x: columns.reduce((sum, column) => sum + (Number(column.width) || 0), 0) }}
         locale={{ emptyText: 'Edit the PO and assign it to SoW milestones first.' }}
         summary={() => (
           <Table.Summary.Row>
-            <Table.Summary.Cell index={0} colSpan={milestoneDetailColumns.length}>
+            <Table.Summary.Cell index={0} colSpan={invoiceMilestoneColumns.length}>
               <Text strong style={{ fontSize: FONT_SIZE.sm }}>Total ({currency})</Text>
             </Table.Summary.Cell>
-            <Table.Summary.Cell index={milestoneDetailColumns.length} />
-            <Table.Summary.Cell index={milestoneDetailColumns.length + 1} align="right">
+            <Table.Summary.Cell index={invoiceMilestoneColumns.length} />
+            <Table.Summary.Cell index={invoiceMilestoneColumns.length + 1} align="right">
               <Text strong style={{ color: COLORS.primary }}>{assignedTotal.toLocaleString()}</Text>
             </Table.Summary.Cell>
-            <Table.Summary.Cell index={milestoneDetailColumns.length + 2} align="right">
+            <Table.Summary.Cell index={invoiceMilestoneColumns.length + 2} align="right">
               <Text strong style={{ color: COLORS.success }}>{receivedTotal.toLocaleString()}</Text>
             </Table.Summary.Cell>
-            {isEditable && <Table.Summary.Cell index={milestoneDetailColumns.length + 3} />}
+            {isEditable && <Table.Summary.Cell index={invoiceMilestoneColumns.length + 3} />}
           </Table.Summary.Row>
         )}
       />

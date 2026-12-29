@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import {
   Typography, Button, Table, Input, Select, Tag, Space, Tooltip,
-  Popconfirm, message, Grid, Card,
+  message, Grid, Card,
 } from 'antd';
 import {
   PlusOutlined, SearchOutlined, EditOutlined, EyeOutlined,
-  StopOutlined, CheckCircleOutlined,
-} from '@ant-design/icons';
+  } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import ActiveToggleButton from '@/components/ActiveToggleButton';
 import { customersApi } from '@/api/customers';
 import { Customer } from '@/types';
 import { INDUSTRIES } from '@/constants/masterData';
@@ -43,10 +43,11 @@ export default function CustomerListPage() {
   const toggleActiveMutation = useMutation({
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
       customersApi.update(id, { isActive } as any),
-    onSuccess: () => {
+    onSuccess: (_, { isActive }) => {
       qc.invalidateQueries({ queryKey: ['customers'] });
-      message.success('Customer status updated');
+      message.success(isActive ? 'Customer reactivated' : 'Customer deactivated');
     },
+    onError: (err: any) => message.error(err?.response?.data?.message || 'Failed to update customer'),
   });
 
   const customers: Customer[] = data?.data?.data || [];
@@ -128,7 +129,7 @@ export default function CustomerListPage() {
           : <Tag color="default">Inactive</Tag>,
     },
     {
-      title: 'Actions',
+      title: '',
       key: 'actions',
       width: isMobile ? 80 : 130,
       render: (_: unknown, record: Customer) => (
@@ -148,22 +149,11 @@ export default function CustomerListPage() {
             />
           </Tooltip>
           {!isMobile && (
-            <Tooltip title={record.isActive ? 'Deactivate' : 'Reactivate'}>
-              <Popconfirm
-                title={record.isActive ? 'Deactivate this customer?' : 'Reactivate this customer?'}
-                onConfirm={() =>
-                  toggleActiveMutation.mutate({ id: record._id, isActive: !record.isActive })
-                }
-                okText="Yes"
-                cancelText="No"
-              >
-                <Button
-                  size="small"
-                  danger={record.isActive}
-                  icon={record.isActive ? <StopOutlined /> : <CheckCircleOutlined />}
-                />
-              </Popconfirm>
-            </Tooltip>
+            <ActiveToggleButton
+              active={record.isActive}
+              noun="customer"
+              onConfirm={() => toggleActiveMutation.mutate({ id: record._id, isActive: !record.isActive })}
+            />
           )}
         </Space>
       ),

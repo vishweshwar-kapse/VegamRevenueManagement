@@ -11,7 +11,7 @@ router.get(
   '/',
   authorize(...FORECAST_ROLES, 'management', 'read_only_pm'),
   [
-    query('entityType').optional().isIn(['forecast', 'sow', 'po', 'invoice']),
+    query('entityType').optional().isIn(['forecast', 'sow', 'po', 'invoice', 'expenditure']),
     query('entityId').optional().isMongoId(),
     query('forecastId').optional().isString().trim().isLength({ max: 80 }),
     query('sowId').optional().isString().trim().isLength({ max: 80 }),

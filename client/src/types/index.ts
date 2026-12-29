@@ -245,6 +245,8 @@ export interface ForecastMilestoneBreakdownItem {
   realizationDate?: string;
   amount: number;
   receivedAmount?: number;
+  receivedDate?: string;   // latest receipt's date (invoice stage)
+  receipts?: InvoiceReceipt[]; // each amount received, with its date (invoice stage)
 }
 
 export interface UnallocatedMilestoneValue {
@@ -357,6 +359,7 @@ export interface DashboardSummary {
     overdueOtherFyInvoices: number;
     overdueInvoices: number;
     realizedInvoices: number;
+    undatedReceipts?: number;  // receipts without a received date, left out of Revenue Realized
   };
   openSOWs: number;
   openPOs: number;
@@ -487,7 +490,7 @@ export interface PO {
 
 export type InvoiceStatus = 'draft' | 'issued' | 'partial' | 'paid' | 'cancelled' | 'overdue';
 
-export type StatusActivityEntityType = 'forecast' | 'sow' | 'po' | 'invoice';
+export type StatusActivityEntityType = 'forecast' | 'sow' | 'po' | 'invoice' | 'expenditure';
 
 export interface StatusActivity {
   _id: string;
@@ -515,6 +518,13 @@ export interface InvoiceRequest {
   remarks?: string;
 }
 
+/** One amount received against an invoice milestone. */
+export interface InvoiceReceipt {
+  amount: number;
+  date?: string;   // always set on new receipts; older ones can lack it
+  note?: string;
+}
+
 export interface InvoiceLineItem {
   poId: string | PO;
   poNumber: string;
@@ -525,8 +535,9 @@ export interface InvoiceLineItem {
     sowId: string | SOW;
     sowMilestoneId: string;
     amount: number;
-    receivedAmount?: number;
-    receivedDate?: string;
+    receivedAmount?: number;  // total of receipts
+    receivedDate?: string;    // latest receipt's date
+    receipts?: InvoiceReceipt[];
   }[];
 }
 
@@ -555,6 +566,8 @@ export interface Invoice {
   realizedAmount: number;
   outstandingAmount: number;
   overdueDays: number;
+  /** Past the pay-by date with something still to receive (worked out from today's date). */
+  isOverdue?: boolean;
   notes?: string;
   isActive: boolean;
   createdAt: string;
@@ -596,7 +609,14 @@ export type ExpenseCategory =
 export interface ExpenseLineItem {
   category: ExpenseCategory;
   description?: string;
+  /** Positive for an addition, negative for a reduction. */
   amount: number;
+  recordedBy?: string | User;
+  recordedAt?: string;
+  /** As typed in, when entered in another currency than the month's (amount is then the converted figure). */
+  enteredAmount?: number;
+  enteredCurrency?: string;
+  rate?: number;
 }
 
 export interface Expense {
@@ -607,6 +627,9 @@ export interface Expense {
   currency: Currency;
   lineItems: ExpenseLineItem[];
   totalAmount: number;
+  /** Present when listed with a display currency. */
+  displayAmount?: number;
+  displayCurrency?: string;
   isBudgeted: boolean;
   notes?: string;
   recordedBy: string | User;
@@ -670,6 +693,65 @@ export interface ActionAlert {
   count: number;
   message: string;
   link?: string;
+  /** Who should act, e.g. "Account Manager", and what they should do. */
+  owner?: string;
+  action?: string;
+}
+
+// ─── Receipts - Attention ─────────────────────────────────────────────────────
+// Amounts exclude tax and are in each invoice's own currency.
+
+export interface AttentionInvoice {
+  _id: string;
+  invoiceNumber: string;
+  customerName: string;
+  siteName?: string;
+  currency: string;
+  invoiceDate: string;
+  payByDate: string;
+  daysPastDue: number;
+  expected: number;
+  received: number;
+  outstanding: number;
+  requestedBy?: string;
+}
+
+export interface AgingRow {
+  customerName: string;
+  customerCode?: string;
+  currency: string;
+  notDue: number;
+  d1to30: number;
+  d31to60: number;
+  d61to90: number;
+  d90plus: number;
+  total: number;
+  count: number;
+}
+
+export interface ReceiptDifference {
+  key: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  customerName: string;
+  siteName?: string;
+  currency: string;
+  sowId?: string;
+  sowTitle?: string;
+  milestoneNo?: string;
+  milestoneDescription?: string;
+  expected: number;
+  received: number;
+  difference: number;
+  receivedDate?: string;
+}
+
+export interface ReceiptsAttention {
+  asOf: string;
+  overdue: AttentionInvoice[];
+  partial: AttentionInvoice[];
+  aging: AgingRow[];
+  differences: ReceiptDifference[];
 }
 
 // ─── API Response ─────────────────────────────────────────────────────────────
@@ -703,10 +785,17 @@ export interface CustomerReportAmounts {
   count: number;      // POs (revenue) or invoices (receipts) contributing
 }
 
+export interface SiteReportRow extends CustomerReportAmounts {
+  siteId: string;           // 'none' for amounts with no site
+  siteName: string;
+  siteCode?: string;
+}
+
 export interface CustomerReportRow extends CustomerReportAmounts {
   customerId: string;
   customerName: string;
   customerCode?: string;
+  sites: SiteReportRow[];
 }
 
 /** A by-customer FY report, all amounts in `currency`. */

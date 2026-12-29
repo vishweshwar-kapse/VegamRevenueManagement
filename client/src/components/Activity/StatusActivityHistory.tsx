@@ -7,7 +7,7 @@ import {
   ForecastStatus, InvoiceStatus, POStatus, StatusActivityEntityType,
 } from '@/types';
 import {
-  FORECAST_STATUS_LABELS, INVOICE_STATUS_LABELS, PO_STATUS_COLORS,
+  FORECAST_STATUS_LABELS, INVOICE_STATUS_LABELS, PO_STATUS_COLORS, PO_STATUS_LABELS,
 } from '@/constants/theme';
 import { sowStatusHistoryLabel } from '@/utils/sowStatus';
 
@@ -17,6 +17,7 @@ function getStatusLabel(type: StatusActivityEntityType, status: string): string 
   if (type === 'forecast') return FORECAST_STATUS_LABELS[status as ForecastStatus] || status;
   if (type === 'sow') return sowStatusHistoryLabel(status);
   if (type === 'invoice') return INVOICE_STATUS_LABELS[status as InvoiceStatus] || status;
+  if (type === 'po') return PO_STATUS_LABELS[status as POStatus] || status;
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 

@@ -8,7 +8,8 @@ import Customer from '../models/Customer';
 import User, { FORECAST_ROLES } from '../models/User';
 import { protect, authorize, AuthRequest } from '../middleware/auth';
 import { generateForecastId } from '../utils/idGenerator';
-import { FY_PATTERN, fiscalQuarterOf, fiscalYearOf, fyDateRangeUTC, lastFridayOfMonth } from '../utils/fiscalYear';
+import { FY_PATTERN, fiscalQuarterOf, fiscalYearOf, fyDateRangeUTC, lastFridayOfMonth, realizationOnOrAfterRecognition } from '../utils/fiscalYear';
+import { createError } from '../middleware/errorHandler';
 import { buildForecastFyView, forecastFyFilter, belongsToFy } from '../services/forecastCarryOver';
 import { buildForecastMilestoneBreakdown, buildMilestoneStatusSummaries } from '../services/forecastMilestoneBreakdown';
 import { recordStatusChange } from '../services/statusActivity';
@@ -43,7 +44,10 @@ function normalizeRevenueEntries(entries: {
 }[]) {
   return entries.map((entry) => {
     const recognitionDate = lastFridayOfMonth(parseDateOnly(entry.recognitionDate)!);
-    const realizationDate = parseDateOnly(entry.realizationDate)!;
+    const checked = realizationOnOrAfterRecognition(
+      recognitionDate, parseDateOnly(entry.realizationDate)!, entry.milestoneId ? `milestone ${entry.milestoneId}` : 'a revenue entry');
+    if ('error' in checked) throw createError(checked.error, 400);
+    const realizationDate = checked.date;
     return {
       ...(entry.milestoneId ? { milestoneId: entry.milestoneId } : {}),
       recognitionDate,
@@ -693,7 +697,7 @@ router.put(
           if (mappedSOW) {
             res.status(400).json({
               success: false,
-              message: 'Unmap SOW milestones before removing their forecast milestones',
+              message: 'Unmap SoW milestones before removing their forecast milestones',
             });
             return;
           }

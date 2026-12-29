@@ -5,7 +5,7 @@ const { Title, Text } = Typography;
 
 const CAPABILITIES = [
   'XLS-based batch upload',
-  'SOW + PO + Invoice + Payment import',
+  'SoW + PO + Invoice + Payment import',
   'Validation & error preview',
   'Partial import support',
 ];

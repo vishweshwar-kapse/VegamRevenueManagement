@@ -1,15 +1,26 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Alert, Button, Card, Select, Space, Table, Tabs, Typography, message } from 'antd';
 import { BarChartOutlined, DownloadOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { reportsApi } from '@/api/reports';
-import { CustomerReport, CustomerReportRow } from '@/types';
+import { customerPlantsApi } from '@/api/customerPlants';
+import { Customer, CustomerPlant, CustomerReport, CustomerReportAmounts } from '@/types';
 import { FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
 import { getFYOptions } from '@/utils/forecastBulk';
 import { loadExcelJS, saveBlob, setupSheet, today, workbookToBlob } from '@/utils/excelBulk';
 
 const { Title, Text } = Typography;
+
+/** A table row: a customer, or one of its sites (nested under it). */
+interface ReportTableRow extends CustomerReportAmounts {
+  key: string;
+  name: string;
+  code?: string;
+  isSite: boolean;
+  children?: ReportTableRow[];
+}
 
 const FY_OPTIONS = getFYOptions();
 const CURRENT_FY = FY_OPTIONS[1];
@@ -28,7 +39,7 @@ const REPORTS: Record<ReportKind, {
   description: string;
   countLabel: string;
   totalLabel: string;
-  fetch: (fy: string, currency?: string) => ReturnType<typeof reportsApi.revenueByCustomer>;
+  fetch: (fy: string, currency?: string, sites?: string[]) => ReturnType<typeof reportsApi.revenueByCustomer>;
 }> = {
   revenue: {
     tab: 'Revenue by Customer',
@@ -61,12 +72,57 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
     localStorage.setItem('dashboard-currency', value);
   };
 
+  // Site filter: none chosen means all sites.
+  const [siteFilter, setSiteFilter] = useState<string[]>([]);
+  const { data: plantsResponse } = useQuery({
+    queryKey: ['plants', 'all-including-inactive'],
+    queryFn: () => customerPlantsApi.listAllIncludingInactive(),
+  });
+  const siteOptions = (() => {
+    const plants = ((plantsResponse?.data as any)?.data || []) as CustomerPlant[];
+    const groups = new Map<string, { label: string; options: { value: string; label: string; search: string }[] }>();
+    for (const plant of plants) {
+      const customer = typeof plant.customerId === 'string' ? undefined : plant.customerId as Customer;
+      const customerName = customer?.name || 'Other';
+      const group = groups.get(customerName) || { label: customerName, options: [] };
+      const inactive = plant.isActive === false ? ' — inactive' : '';
+      group.options.push({
+        value: plant._id,
+        label: `${plant.plantName} (${plant.plantCode})${inactive}`,
+        search: `${customerName} ${plant.plantName} ${plant.plantCode}`.toLowerCase(),
+      });
+      groups.set(customerName, group);
+    }
+    const sorted = [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
+    // Amounts whose SoW/PO/invoice has no site are filed under 'none' by the server.
+    return [
+      ...sorted,
+      { label: 'Other', options: [{ value: 'none', label: 'No site', search: 'no site none' }] },
+    ];
+  })();
+
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['reports', kind, fy, displayCurrency],
-    queryFn: () => config.fetch(fy, displayCurrency),
+    queryKey: ['reports', kind, fy, displayCurrency, siteFilter],
+    queryFn: () => config.fetch(fy, displayCurrency, siteFilter),
     placeholderData: (previous) => previous,
   });
   const report = data?.data?.data as CustomerReport | undefined;
+  const tableRows: ReportTableRow[] = (report?.rows || []).map((row) => ({
+    ...row,
+    key: row.customerId,
+    name: row.customerName,
+    code: row.customerCode,
+    isSite: false,
+    children: row.sites.map((site) => ({
+      ...site,
+      key: `${row.customerId}:${site.siteId}`,
+      name: site.siteName,
+      code: site.siteCode,
+      isSite: true,
+    })),
+  }));
+  const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
+  const allExpanded = tableRows.length > 0 && tableRows.every((row) => expandedKeys.includes(row.key));
   const currency = report?.currency || displayCurrency || 'USD';
   const showOutlook = kind === 'revenue';
 
@@ -76,15 +132,18 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
 
   const columns = [
     {
-      title: 'Customer',
+      title: 'Customer / Site',
       key: 'customer',
       fixed: 'left' as const,
-      width: 220,
-      render: (_: unknown, row: CustomerReportRow) => (
-        <div>
-          <Text strong>{row.customerName}</Text>
-          {row.customerCode && (
-            <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>{row.customerCode}</Text>
+      width: 260,
+      render: (_: unknown, row: ReportTableRow) => (
+        <div style={{ display: 'inline-block', verticalAlign: 'top' }}>
+          {row.isSite ? <Text>{row.name}</Text> : <Text strong>{row.name}</Text>}
+          {(row.code || !row.isSite) && (
+            <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
+              {[row.code, !row.isSite ? `${row.children?.length || 0} site${row.children?.length === 1 ? '' : 's'}` : '']
+                .filter(Boolean).join(' · ')}
+            </Text>
           )}
         </div>
       ),
@@ -132,24 +191,32 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet(config.title.slice(0, 31));
       const headers = [
-        'Customer', 'Customer Code',
+        'Customer', 'Site', 'Code',
         ...(showOutlook ? ['Forecast Outlook'] : []),
         ...QUARTERS.map((q) => q.label),
         `Total ${config.totalLabel}`, config.countLabel,
       ];
-      setupSheet(ws, headers, headers.map((_, i) => (i === 0 ? 32 : 16)));
+      setupSheet(ws, headers, headers.map((_, i) => (i <= 1 ? 30 : 16)));
       const amountsOf = (row: CustomerReport['totals']) => [
         ...(showOutlook ? [row.outlook || 0] : []),
         ...QUARTERS.map((q) => row[q.key]),
         row.total, row.count,
       ];
-      for (const row of report.rows) ws.addRow([row.customerName, row.customerCode || '', ...amountsOf(row)]);
-      const totalRow = ws.addRow(['Total', '', ...amountsOf(report.totals)]);
+      // Each customer row, then its sites.
+      for (const row of report.rows) {
+        ws.addRow([row.customerName, 'All sites', row.customerCode || '', ...amountsOf(row)]).font = { bold: true };
+        for (const site of row.sites) ws.addRow(['', site.siteName, site.siteCode || '', ...amountsOf(site)]);
+      }
+      const totalRow = ws.addRow(['Total', '', '', ...amountsOf(report.totals)]);
       totalRow.font = { bold: true };
       ws.addRow([]);
       ws.addRow([`${report.fy} · All amounts in ${report.currency}`]);
+      const chosenSites = siteOptions.flatMap((group) => group.options
+        .filter((option) => siteFilter.includes(option.value))
+        .map((option) => `${group.label} · ${option.label}`));
+      ws.addRow([chosenSites.length ? `Sites: ${chosenSites.join('; ')}` : 'Sites: all']);
       ws.addRow([config.description]);
-      for (let c = 3; c <= headers.length - 1; c += 1) ws.getColumn(c).numFmt = '#,##0.00';
+      for (let c = 4; c <= headers.length - 1; c += 1) ws.getColumn(c).numFmt = '#,##0.00';
       const file = `${kind === 'revenue' ? 'revenue' : 'cash-receipts'}-by-customer-${report.fy}-${report.currency}-${today()}.xlsx`;
       saveBlob(await workbookToBlob(wb), file);
     } catch {
@@ -161,15 +228,35 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
     <div>
       <Space wrap style={{ marginBottom: 12, width: '100%', justifyContent: 'space-between' }}>
         <Space wrap>
+          <Select
+            mode="multiple"
+            allowClear
+            showSearch
+            value={siteFilter}
+            onChange={setSiteFilter}
+            placeholder="All sites"
+            maxTagCount="responsive"
+            style={{ minWidth: 220, maxWidth: 420 }}
+            options={siteOptions}
+            filterOption={(input, option: any) => (option?.search ?? '').includes(input.toLowerCase())}
+          />
           <Select value={fy} onChange={setFy} style={{ width: 120 }}
             options={FY_OPTIONS.map((value) => ({ value, label: value }))} />
           <Select value={currency} onChange={chooseCurrency} style={{ width: 100 }}
             options={(report?.currencies || [currency]).map((c) => ({ value: c, label: c }))} />
           <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>All amounts in {currency}</Text>
         </Space>
-        <Button icon={<DownloadOutlined />} onClick={() => void handleDownload()} disabled={!report?.rows.length}>
-          Download Excel
-        </Button>
+        <Space>
+          <Button
+            onClick={() => setExpandedKeys(allExpanded ? [] : tableRows.map((row) => row.key))}
+            disabled={!tableRows.length}
+          >
+            {allExpanded ? 'Collapse sites' : 'Expand all sites'}
+          </Button>
+          <Button icon={<DownloadOutlined />} onClick={() => void handleDownload()} disabled={!report?.rows.length}>
+            Download Excel
+          </Button>
+        </Space>
       </Space>
 
       <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.sm, marginBottom: 12 }}>
@@ -191,10 +278,12 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
           message={`${report.undatedCount} receipt${report.undatedCount === 1 ? ' has' : 's have'} no received date and ${report.undatedCount === 1 ? 'is' : 'are'} not included. Add the received date on the invoice to include ${report.undatedCount === 1 ? 'it' : 'them'}.`} />
       )}
 
-      <Table<CustomerReportRow>
-        dataSource={report?.rows || []}
+      <Table<ReportTableRow>
+        dataSource={tableRows}
         columns={columns}
-        rowKey="customerId"
+        rowKey="key"
+        expandable={{ expandedRowKeys: expandedKeys, onExpandedRowsChange: (keys) => setExpandedKeys([...keys]) }}
+        rowClassName={(row) => (row.isSite ? 'report-site-row' : '')}
         loading={isLoading}
         pagination={false}
         size="small"
@@ -203,7 +292,7 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
         summary={() => report?.rows.length ? (
           <Table.Summary fixed>
             <Table.Summary.Row style={{ background: '#fafafa' }}>
-              <Table.Summary.Cell index={0}><Text strong>Total</Text></Table.Summary.Cell>
+              <Table.Summary.Cell index={0} className="report-total-label"><Text strong>Total</Text></Table.Summary.Cell>
               {showOutlook && (
                 <Table.Summary.Cell index={1} align="right">
                   <Text strong type="secondary">{fmt(report.totals.outlook || 0)}</Text>
@@ -229,6 +318,9 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
 }
 
 export default function ReportsPage() {
+  // Links such as /reports?tab=receipts open a given report.
+  const [searchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab');
   return (
     <div>
       <div style={{ marginBottom: 16 }}>
@@ -239,6 +331,7 @@ export default function ReportsPage() {
       </div>
       <Card>
         <Tabs
+          defaultActiveKey={requestedTab && requestedTab in REPORTS ? requestedTab : undefined}
           items={(Object.keys(REPORTS) as ReportKind[]).map((kind) => ({
             key: kind,
             label: REPORTS[kind].tab,

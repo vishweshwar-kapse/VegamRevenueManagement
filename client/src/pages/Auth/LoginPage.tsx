@@ -40,16 +40,18 @@ export default function LoginPage() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        padding: 16,
         background: 'linear-gradient(135deg, #001529 0%, #1a56db 100%)',
       }}
     >
       <Card
         style={{
-          width: 420,
+          width: '100%',
+          maxWidth: 420,
           borderRadius: 12,
           boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
         }}
-        bodyStyle={{ padding: '40px' }}
+        styles={{ body: { padding: 'clamp(20px, 6vw, 40px)' } }}
       >
         {/* Logo / Title */}
         <Space direction="vertical" size="small" style={{ width: '100%', marginBottom: 32 }}>

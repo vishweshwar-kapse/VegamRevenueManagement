@@ -8,7 +8,8 @@ import User, { FORECAST_ROLES } from '../models/User';
 import { protect, AuthRequest } from '../middleware/auth';
 import { FISCAL_QUARTERS, fiscalQuarterOf, fiscalYearOf } from '../utils/fiscalYear';
 import { buildForecastFyView, belongsToFy } from '../services/forecastCarryOver';
-import { createCurrencyConverter, monthKeyOf } from '../services/currencyConversion';
+import { createCurrencyConverter, CurrencyConverter, monthKeyOf, monthLabel } from '../services/currencyConversion';
+import { overdueState, receiptsOf } from '../services/receipts';
 
 const router = Router();
 router.use(protect);
@@ -157,22 +158,22 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
       : 0;
 
     // ── Tile 4 · Overdue (Realization Delay) ──────────────────────────────────
-    // Expected amount of invoices with nothing received whose expected (payment
-    // due) date is in the FY and already past. Converted at the current month's rate.
+    // The part still to be received (excluding tax) of invoices past their expected
+    // (payment due) date, where that date is in the FY: nothing received, or partly
+    // paid. Converted at the current month's rate.
     const now = new Date();
     const thisMonth = monthKeyOf(now);
-    const isOverdue = (inv: (typeof invoices)[number]) =>
-      inv.status !== 'paid'
-      && (Number(inv.realizedAmount) || 0) === 0
-      && !!inv.payByDate && new Date(inv.payByDate) < now;
+    const isOverdue = (inv: (typeof invoices)[number]) => overdueState(inv).isOverdue;
+    const unpaidOf = (inv: (typeof invoices)[number]) =>
+      Math.max((Number(inv.invoiceValue) || 0) - (Number(inv.realizedAmount) || 0), 0);
     const overdueInvoices = invoices.filter((inv) => isOverdue(inv) && inFy(inv.payByDate));
     const overdueReceivables = overdueInvoices.reduce(
-      (s, inv) => s + fx.convert(inv.invoiceValue || 0, inv.currency, thisMonth), 0);
+      (s, inv) => s + fx.convert(unpaidOf(inv), inv.currency, thisMonth), 0);
 
     // ── Tile 3 · Outstanding (Invoiced, excl. Overdue) ────────────────────────
     // Invoiced amounts (excluding tax) not yet received, for SoW milestones whose
     // recognition date falls in the FY, converted at the rate of the recognition month.
-    // Overdue invoices (nothing received, past due date) are left out: tile 4 covers
+    // Overdue invoices (past due date, unpaid in whole or in part) are left out: tile 4 covers
     // those due in this FY. Those due in another FY show in neither tile's total,
     // so they are reported separately (overdueOtherFy) and shown on both tiles.
     let outstandingReceivables = 0;
@@ -207,11 +208,28 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     }
 
     // ── Tile 5 · Revenue Realized ─────────────────────────────────────────────
-    // Received amounts of invoices dated in the FY (receipts carry no date of
-    // their own), converted at the rate of the invoice month.
-    const realizedInvoices = invoices.filter((inv) => inFy(inv.invoiceDate) && (Number(inv.realizedAmount) || 0) > 0);
-    const revenueRealized = realizedInvoices.reduce(
-      (s, inv) => s + fx.convert(inv.realizedAmount || 0, inv.currency, monthKeyOf(new Date(inv.invoiceDate))), 0);
+    // Receipts whose received date is in the FY, each converted at the rate of the
+    // month it came in (the same basis as the Receipts report). Receipts without a
+    // date (older invoices) are left out and counted in undatedReceipts.
+    let revenueRealized = 0;
+    let undatedReceiptCount = 0;
+    const realizedInvoiceIds = new Set<string>();
+    for (const inv of invoices) {
+      for (const line of inv.lineItems || []) {
+        if (!line.milestoneAllocations?.length) {
+          if ((Number(line.receivedAmount) || 0) > 0) undatedReceiptCount += 1;
+          continue;
+        }
+        for (const m of line.milestoneAllocations) {
+          for (const receipt of receiptsOf(m)) {
+            if (!receipt.date) { undatedReceiptCount += 1; continue; }
+            if (!inFy(receipt.date)) continue;
+            revenueRealized += fx.convert(receipt.amount, inv.currency, monthKeyOf(receipt.date));
+            realizedInvoiceIds.add(String(inv._id));
+          }
+        }
+      }
+    }
 
     // ── Commercial counts ─────────────────────────────────────────────────────
     const openSOWs = await SOW.countDocuments({
@@ -227,14 +245,50 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     });
 
     // ── Alerts ────────────────────────────────────────────────────────────────
-    const alerts: { severity: string; message: string; count: number; link?: string }[] = [];
+    const alerts: { severity: string; message: string; count: number; link?: string; owner?: string; action?: string }[] = [];
 
-    if (overdueInvoices.length > 0) {
+    const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+    const money = (amount: number) =>
+      `${fx.target} ${Math.round(amount).toLocaleString('en-US')}`;
+    const outstandingOf = (inv: (typeof invoices)[number]) =>
+      Math.max((Number(inv.invoiceValue) || 0) - (Number(inv.realizedAmount) || 0), 0);
+
+    // Overdue invoices, whatever their FY: past the pay-by date with something still
+    // to receive, partly paid ones included. Amounts at the current month's rate.
+    const lateInvoices = invoices.filter((inv) => overdueState(inv).isOverdue);
+    if (lateInvoices.length > 0) {
+      const partlyPaid = lateInvoices.filter((inv) => (Number(inv.realizedAmount) || 0) > 0.005).length;
+      const lateAmount = lateInvoices.reduce((s, inv) => s + fx.convert(outstandingOf(inv), inv.currency, thisMonth), 0);
       alerts.push({
         severity: 'critical',
-        message: `${overdueInvoices.length} invoice${overdueInvoices.length > 1 ? 's' : ''} past due date with nothing received`,
-        count: overdueInvoices.length,
-        link: '/invoices',
+        message: `${plural(lateInvoices.length, 'invoice')} overdue${partlyPaid ? ` (${partlyPaid} partly paid)` : ''}: ${money(lateAmount)} still to be received`,
+        count: lateInvoices.length,
+        link: '/invoices?status=overdue',
+        owner: 'Account Manager',
+        action: 'Follow up with the customer for payment and record each receipt with its date on the invoice',
+      });
+    }
+
+    // Issued invoices whose pay-by (expected realization) date is in the next 14 days.
+    const UPCOMING_DAYS = 14;
+    const startOfToday = new Date(now);
+    startOfToday.setUTCHours(0, 0, 0, 0);
+    const upcomingEnd = new Date(startOfToday.getTime() + (UPCOMING_DAYS + 1) * 24 * 60 * 60 * 1000);
+    const dueSoon = invoices.filter((inv) =>
+      ['issued', 'partial'].includes(inv.status)
+      && !!inv.payByDate
+      && new Date(inv.payByDate) >= startOfToday
+      && new Date(inv.payByDate) < upcomingEnd
+      && outstandingOf(inv) > 0.005);
+    if (dueSoon.length > 0) {
+      const dueAmount = dueSoon.reduce((s, inv) => s + fx.convert(outstandingOf(inv), inv.currency, thisMonth), 0);
+      alerts.push({
+        severity: 'info',
+        message: `${plural(dueSoon.length, 'issued invoice')} due for payment in the next ${UPCOMING_DAYS} days: ${money(dueAmount)} expected`,
+        count: dueSoon.length,
+        link: `/invoices?due=${UPCOMING_DAYS}`,
+        owner: 'Account Manager',
+        action: 'Remind the customer of the pay-by date',
       });
     }
 
@@ -248,7 +302,32 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
         severity: 'warning',
         message: `${draftInvoiceCount} draft invoice${draftInvoiceCount > 1 ? 's' : ''} pending issue`,
         count: draftInvoiceCount,
-        link: '/invoices',
+        link: '/invoices?status=draft',
+      });
+    }
+
+    // The tiles' own conversion notes, before the outlook below adds its months.
+    const tileConversion = fx.report();
+
+    // Months shown on the dashboard (this FY's tiles, and the cashflow outlook's
+    // default 6 months back and ahead) that have an amount but no rate of their own.
+    await buildCashflowOutlook('past', 6, fx, siteFilter);
+    await buildCashflowOutlook('next', 6, fx, siteFilter);
+    for (const gap of fx.rateGaps()) {
+      const usedKeys = [...new Set(gap.pairs.map((p) => p.usedKey))];
+      const pairs = gap.pairs.map((p) => p.pair).join(', ');
+      const effect = usedKeys.length === 1 && usedKeys[0]
+        ? `its amounts use the ${monthLabel(usedKeys[0])} rate`
+        : usedKeys.every((k) => k === null)
+          ? 'its amounts in these currencies are left out'
+          : `its amounts use an earlier month's rate, or are left out where there is none`;
+      alerts.push({
+        severity: 'warning',
+        message: `No conversion rate for ${monthLabel(gap.key)} (${pairs}): ${effect}`,
+        count: gap.pairs.length,
+        link: '/admin/currency-rates',
+        owner: 'Finance Admin',
+        action: `Enter the ${monthLabel(gap.key)} rate in Currency Rates`,
       });
     }
 
@@ -258,7 +337,7 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
         fy,
         currency: fx.target,
         currencies: fx.currencies,
-        conversion: fx.report(),
+        conversion: tileConversion,
         forecast: {
           totalForecastValue: toCents(totalForecastValue),
           signedValue: toCents(signedValue),
@@ -283,7 +362,8 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
           outstandingInvoices: outstandingInvoiceCount,
           overdueOtherFyInvoices: overdueOtherFyCount,
           overdueInvoices: overdueInvoices.length,
-          realizedInvoices: realizedInvoices.length,
+          realizedInvoices: realizedInvoiceIds.size,
+          undatedReceipts: undatedReceiptCount,
         },
         openSOWs,
         openPOs,
@@ -309,12 +389,123 @@ const addMonths = (key: string, offset: number): string => {
   return monthKeyOf(d);
 };
 
+/** The months, amounts and counts of the cashflow outlook (see GET /cashflow). */
+async function buildCashflowOutlook(
+  direction: 'past' | 'next',
+  count: number,
+  fx: CurrencyConverter,
+  siteFilter: Record<string, unknown>,
+) {
+  const currentKey = monthKeyOf(new Date());
+  const firstKey = direction === 'past' ? addMonths(currentKey, -(count - 1)) : currentKey;
+  const keys = Array.from({ length: count }, (_, i) => addMonths(firstKey, i));
+  const buckets = new Map(keys.map((key) => [key, 0]));
+  const add = (amount: number, currency: string | undefined, date: Date | string | undefined | null) => {
+    if (!date || !(amount > 0)) return false;
+    const key = monthKeyOf(new Date(date));
+    if (!buckets.has(key)) return false;
+    buckets.set(key, buckets.get(key)! + fx.convert(amount, currency, key));
+    return true;
+  };
+
+  const invoices = await Invoice.find({
+    isActive: true,
+    status: { $nin: ['draft', 'cancelled'] },
+    ...siteFilter,
+  }).lean();
+
+  // Received per SoW milestone (older invoices hold a line total only: shared pro rata).
+  const receivedOf = (line: any, m: any) => {
+    const lineAmount = Number(line.amount) || 0;
+    const lineReceived = Number(line.receivedAmount) || 0;
+    return m.receivedAmount ?? (lineAmount > 0 ? Number(m.amount) * Math.min(lineReceived, lineAmount) / lineAmount : 0);
+  };
+
+  let itemCount = 0;
+  let undatedReceipts = 0;
+
+  // Receipts entered in the invoice drawer, at their received date (both directions).
+  {
+    for (const inv of invoices) {
+      for (const line of inv.lineItems || []) {
+        if (!line.milestoneAllocations?.length) {
+          if ((Number(line.receivedAmount) || 0) > 0) undatedReceipts += 1;
+          continue;
+        }
+        for (const m of line.milestoneAllocations) {
+          // Each receipt in the month it came in.
+          for (const receipt of receiptsOf(m)) {
+            if (!receipt.date) { undatedReceipts += 1; continue; }
+            if (add(receipt.amount, inv.currency, receipt.date)) itemCount += 1;
+          }
+        }
+      }
+    }
+  }
+  if (direction === 'next') {
+    const receivedByMilestone = new Map<string, number>();
+    for (const inv of invoices) {
+      for (const line of inv.lineItems || []) {
+        for (const m of line.milestoneAllocations || []) {
+          const key = `${m.sowId}:${m.sowMilestoneId}`;
+          receivedByMilestone.set(key, (receivedByMilestone.get(key) || 0) + receivedOf(line, m));
+        }
+      }
+    }
+
+    const sows = await SOW.find({ isActive: true, ...siteFilter }).select('forecastId status currency milestones').lean();
+    const forecasts = await Forecast.find({ isActive: true, status: { $ne: 'forecast_cancelled' }, ...siteFilter })
+      .select('currency revenueEntries').lean();
+    const forecastCurrency = new Map(forecasts.map((f) => [String(f._id), f.currency]));
+
+    // Forecast milestone amounts already taken up by SoW milestones, and those on cancelled SoWs.
+    const coveredByForecastMilestone = new Map<string, number>();
+    const cancelledForecastMilestones = new Set<string>();
+    for (const sow of sows) {
+      for (const m of sow.milestones || []) {
+        if (!sow.forecastId || !m.forecastMilestoneId) continue;
+        const key = `${sow.forecastId}:${m.forecastMilestoneId}`;
+        if (sow.status === 'cancelled') cancelledForecastMilestones.add(key);
+        else coveredByForecastMilestone.set(key, (coveredByForecastMilestone.get(key) || 0) + Number(m.amount || 0));
+      }
+    }
+
+    for (const sow of sows) {
+      if (sow.status === 'cancelled') continue;
+      // SoW currency: its own, else its forecast's.
+      const currency = sow.currency || (sow.forecastId ? forecastCurrency.get(String(sow.forecastId)) : undefined);
+      for (const m of sow.milestones || []) {
+        const open = Number(m.amount || 0) - (receivedByMilestone.get(`${sow._id}:${m._id}`) || 0);
+        if (add(open, currency, m.realizationDate)) itemCount += 1;
+      }
+    }
+    for (const forecast of forecasts) {
+      for (const entry of forecast.revenueEntries || []) {
+        const key = `${forecast._id}:${entry.milestoneId}`;
+        if (entry.milestoneId && cancelledForecastMilestones.has(key)) continue;
+        const open = Number(entry.amount || 0) - (entry.milestoneId ? coveredByForecastMilestone.get(key) || 0 : 0);
+        if (add(open, forecast.currency, entry.realizationDate)) itemCount += 1;
+      }
+    }
+  }
+
+  const months = keys.map((key) => ({ key, amount: toCents(buckets.get(key)!) }));
+  return {
+    months,
+    total: toCents(months.reduce((sum, m) => sum + m.amount, 0)),
+    itemCount,
+    undatedReceipts,
+  };
+}
+
 /**
  * Cashflow outlook by month.
  *   past: actual receipts (invoice received amounts, by received date) for the
  *         N months ending with the current month.
- *   next: amounts still expected, by expected realization date, for the N months
- *         starting with the current month:
+ *   next: for the N months starting with the current month, each amount at the date
+ *         the cash comes in:
+ *           - what has been received (entered in the invoice drawer), at its received
+ *             date, so this month's receipts are included;
  *           - SoW milestones (non-cancelled SoWs): milestone amount less what has
  *             been received against it, at the milestone's realization date;
  *           - Forecast revenue amounts not yet covered by a SoW milestone, at the
@@ -329,105 +520,12 @@ router.get('/cashflow', async (req: AuthRequest, res: Response, next: NextFuncti
     const fx = await createCurrencyConverter(req.query.currency as string | undefined);
     const siteFilter = await siteScope(req);
 
-    const currentKey = monthKeyOf(new Date());
-    const firstKey = direction === 'past' ? addMonths(currentKey, -(count - 1)) : currentKey;
-    const keys = Array.from({ length: count }, (_, i) => addMonths(firstKey, i));
-    const buckets = new Map(keys.map((key) => [key, 0]));
-    const add = (amount: number, currency: string | undefined, date: Date | string | undefined | null) => {
-      if (!date || !(amount > 0)) return false;
-      const key = monthKeyOf(new Date(date));
-      if (!buckets.has(key)) return false;
-      buckets.set(key, buckets.get(key)! + fx.convert(amount, currency, key));
-      return true;
-    };
-
-    const invoices = await Invoice.find({
-      isActive: true,
-      status: { $nin: ['draft', 'cancelled'] },
-      ...siteFilter,
-    }).lean();
-
-    // Received per SoW milestone (older invoices hold a line total only: shared pro rata).
-    const receivedOf = (line: any, m: any) => {
-      const lineAmount = Number(line.amount) || 0;
-      const lineReceived = Number(line.receivedAmount) || 0;
-      return m.receivedAmount ?? (lineAmount > 0 ? Number(m.amount) * Math.min(lineReceived, lineAmount) / lineAmount : 0);
-    };
-
-    let itemCount = 0;
-    let undatedReceipts = 0;
-
-    if (direction === 'past') {
-      for (const inv of invoices) {
-        for (const line of inv.lineItems || []) {
-          if (!line.milestoneAllocations?.length) {
-            if ((Number(line.receivedAmount) || 0) > 0) undatedReceipts += 1;
-            continue;
-          }
-          for (const m of line.milestoneAllocations) {
-            const received = Number(m.receivedAmount) || 0;
-            if (received <= 0) continue;
-            if (!m.receivedDate) { undatedReceipts += 1; continue; }
-            if (add(received, inv.currency, m.receivedDate)) itemCount += 1;
-          }
-        }
-      }
-    } else {
-      const receivedByMilestone = new Map<string, number>();
-      for (const inv of invoices) {
-        for (const line of inv.lineItems || []) {
-          for (const m of line.milestoneAllocations || []) {
-            const key = `${m.sowId}:${m.sowMilestoneId}`;
-            receivedByMilestone.set(key, (receivedByMilestone.get(key) || 0) + receivedOf(line, m));
-          }
-        }
-      }
-
-      const sows = await SOW.find({ isActive: true, ...siteFilter }).select('forecastId status currency milestones').lean();
-      const forecasts = await Forecast.find({ isActive: true, status: { $ne: 'forecast_cancelled' }, ...siteFilter })
-        .select('currency revenueEntries').lean();
-      const forecastCurrency = new Map(forecasts.map((f) => [String(f._id), f.currency]));
-
-      // Forecast milestone amounts already taken up by SoW milestones, and those on cancelled SoWs.
-      const coveredByForecastMilestone = new Map<string, number>();
-      const cancelledForecastMilestones = new Set<string>();
-      for (const sow of sows) {
-        for (const m of sow.milestones || []) {
-          if (!sow.forecastId || !m.forecastMilestoneId) continue;
-          const key = `${sow.forecastId}:${m.forecastMilestoneId}`;
-          if (sow.status === 'cancelled') cancelledForecastMilestones.add(key);
-          else coveredByForecastMilestone.set(key, (coveredByForecastMilestone.get(key) || 0) + Number(m.amount || 0));
-        }
-      }
-
-      for (const sow of sows) {
-        if (sow.status === 'cancelled') continue;
-        // SoW currency: its own, else its forecast's.
-        const currency = sow.currency || (sow.forecastId ? forecastCurrency.get(String(sow.forecastId)) : undefined);
-        for (const m of sow.milestones || []) {
-          const open = Number(m.amount || 0) - (receivedByMilestone.get(`${sow._id}:${m._id}`) || 0);
-          if (add(open, currency, m.realizationDate)) itemCount += 1;
-        }
-      }
-      for (const forecast of forecasts) {
-        for (const entry of forecast.revenueEntries || []) {
-          const key = `${forecast._id}:${entry.milestoneId}`;
-          if (entry.milestoneId && cancelledForecastMilestones.has(key)) continue;
-          const open = Number(entry.amount || 0) - (entry.milestoneId ? coveredByForecastMilestone.get(key) || 0 : 0);
-          if (add(open, forecast.currency, entry.realizationDate)) itemCount += 1;
-        }
-      }
-    }
-
-    const monthsOut = keys.map((key) => ({ key, amount: toCents(buckets.get(key)!) }));
+    const outlook = await buildCashflowOutlook(direction, count, fx, siteFilter);
     res.json({
       success: true,
       data: {
         direction,
-        months: monthsOut,
-        total: toCents(monthsOut.reduce((sum, m) => sum + m.amount, 0)),
-        itemCount,
-        undatedReceipts,
+        ...outlook,
         currency: fx.target,
         conversion: fx.report(),
       },

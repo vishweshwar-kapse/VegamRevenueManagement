@@ -7,19 +7,21 @@ import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import QueryError from '@/components/QueryError';
 import { forecastsApi } from '@/api/forecasts';
 import { entitiesApi } from '@/api/entities';
 import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
 import { Forecast, ForecastStatus, ForecastMilestoneStatus, Customer, CustomerPlant } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
-import { FORECAST_STATUS_LABELS, COLORS, FONT_SIZE } from '@/constants/theme';
+import { FORECAST_STATUS_LABELS, FORECAST_STATUS_COLORS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import {
   ForecastRefData, FailedRow, generateTemplate, parseAndValidate,
-  buildErrorWorkbook, exportForecasts, payloadToFailedRow, saveBlob,
+  buildErrorWorkbook, exportForecasts, saveBlob,
 } from '@/utils/forecastBulk';
+import { rejectedRows } from '@/utils/bulkRules';
 import ForecastFormDrawer from './ForecastFormDrawer';
 import { CurrencyAmounts, CurrencyTotal, sumByCurrency } from '@/components/CurrencyTotals/CurrencyTotals';
 import {
@@ -74,9 +76,10 @@ export default function ForecastPage() {
   const [selectedForecast, setSelectedForecast] = useState<Forecast | null>(null);
   const [fy, setFy] = useState<string | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<keyof ForecastMilestoneStatus | undefined>(undefined);
+  const [forecastStatusFilter, setForecastStatusFilter] = useState<ForecastStatus | undefined>(undefined);
   const [search, setSearch] = useState('');
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['forecasts', fy],
     queryFn: () => forecastsApi.list({ fy, limit: 200 }),
     enabled: isForecastUser,
@@ -93,9 +96,9 @@ export default function ForecastPage() {
   });
   const milestoneStatus = milestoneStatusResponse?.data?.data || {};
   // A forecast matches a milestone status if any of its milestones is at that stage.
-  const statusMatched = statusFilter
-    ? rawForecasts.filter((f) => !!milestoneStatus[f._id]?.[statusFilter])
-    : rawForecasts;
+  const statusMatched = rawForecasts
+    .filter((f) => !forecastStatusFilter || f.status === forecastStatusFilter)
+    .filter((f) => !statusFilter || !!milestoneStatus[f._id]?.[statusFilter]);
   const forecasts = search
     ? statusMatched.filter((f) => {
         const cName = typeof f.customerId === 'string' ? '' : (f.customerId as Customer).name;
@@ -113,7 +116,7 @@ export default function ForecastPage() {
   const deactivateMutation = useMutation({
     mutationFn: (id: string) => forecastsApi.deactivate(id),
     onSuccess: () => {
-      message.success('Forecast removed');
+      message.success('Forecast deleted');
       qc.invalidateQueries({ queryKey: ['forecasts'] });
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
     },
@@ -171,7 +174,7 @@ export default function ForecastPage() {
   const handleUpload = async (file: File) => {
     try {
       const ref = await loadRefData();
-      const { valid, failed, totalDataRows } = await parseAndValidate(file, ref);
+      const { valid, failed, totalDataRows, totalRecords } = await parseAndValidate(file, ref);
 
       if (totalDataRows === 0) {
         message.warning('The uploaded file has no data rows.');
@@ -190,7 +193,7 @@ export default function ForecastPage() {
             err?.response?.data?.message ||
             err?.response?.data?.errors?.[0]?.msg ||
             'Server rejected this record';
-          serverFailed.push(payloadToFailedRow(item.payload, ref, msg));
+          serverFailed.push(...rejectedRows(item.rows, msg));
         }
       }
 
@@ -204,7 +207,7 @@ export default function ForecastPage() {
         saveBlob(await buildErrorWorkbook(ref, allFailed), `forecast-upload-errors-${today()}.xlsx`);
         Modal.warning({
           title: 'Some records could not be uploaded',
-          content: `${uploaded} of ${totalDataRows} record(s) uploaded. ${allFailed.length} failed validation — a file containing only the failed rows has been downloaded, with the reason commented on each flagged cell.`,
+          content: `${uploaded} of ${totalRecords} record(s) uploaded. ${allFailed.length} row(s) could not be uploaded — a file with only those rows has been downloaded, with the reason commented on each flagged cell.`,
         });
       } else {
         Modal.success({
@@ -223,7 +226,7 @@ export default function ForecastPage() {
       return;
     }
     try {
-      saveBlob(await exportForecasts(forecasts), `forecasts-${fy}-${today()}.xlsx`);
+      saveBlob(await exportForecasts(forecasts), `forecasts-${fy ?? 'all'}-${today()}.xlsx`);
     } catch {
       message.error('Failed to export records');
     }
@@ -254,6 +257,16 @@ export default function ForecastPage() {
       render: (id: string) => <Text code style={{ fontSize: FONT_SIZE.sm, whiteSpace: 'nowrap' }}>{id}</Text>,
     },
     {
+      title: 'Forecast Title',
+      dataIndex: 'title',
+      key: 'title',
+      render: (t?: string) => t ? (
+        <Tooltip title={t}>
+          <Text ellipsis style={{ maxWidth: 200, fontSize: FONT_SIZE.md }}>{t}</Text>
+        </Tooltip>
+      ) : <Text type="secondary">—</Text>,
+    },
+    {
       title: 'Customer / Site',
       key: 'customer',
       width: 180,
@@ -271,16 +284,6 @@ export default function ForecastPage() {
           </div>
         );
       },
-    },
-    {
-      title: 'Forecast Title',
-      dataIndex: 'title',
-      key: 'title',
-      render: (t?: string) => t ? (
-        <Tooltip title={t}>
-          <Text ellipsis style={{ maxWidth: 200, fontSize: FONT_SIZE.md }}>{t}</Text>
-        </Tooltip>
-      ) : <Text type="secondary">—</Text>,
     },
     {
       title: 'Quarter / FY',
@@ -302,7 +305,7 @@ export default function ForecastPage() {
       ),
     },
     {
-      title: <MilestoneStatusTitle label="Forecast Milestone Status" />,
+      title: <MilestoneStatusTitle label="FC MS Status" />,
       key: 'milestoneStatus',
       width: 250,
       render: (_: unknown, r: Forecast) => (
@@ -324,6 +327,15 @@ export default function ForecastPage() {
       },
     },
     {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 190,
+      render: (status: ForecastStatus) => (
+        <Tag color={FORECAST_STATUS_COLORS[status]}>{FORECAST_STATUS_LABELS[status] || status}</Tag>
+      ),
+    },
+    {
       title: '',
       key: 'actions',
       width: 80,
@@ -332,12 +344,12 @@ export default function ForecastPage() {
           <Tooltip title="Edit">
             <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
           </Tooltip>
-          <Tooltip title="Remove">
+          <Tooltip title="Delete">
             <Popconfirm
-              title="Remove this forecast?"
+              title="Delete this forecast?"
               description="This action cannot be undone."
               onConfirm={() => deactivateMutation.mutate(r._id)}
-              okText="Remove"
+              okText="Delete"
               okButtonProps={{ danger: true }}
             >
               <Button size="small" danger icon={<DeleteOutlined />} />
@@ -366,7 +378,7 @@ export default function ForecastPage() {
           </Text>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          {!isMobile && 'New Forecast'}
+          {isMobile ? 'New' : 'New Forecast'}
         </Button>
       </div>
 
@@ -407,8 +419,17 @@ export default function ForecastPage() {
             placeholder="All fiscal years"
             allowClear
             onChange={setFy}
-            style={{ width: 120 }}
+            style={{ width: 150 }}
             options={FY_OPTIONS.map((f) => ({ value: f, label: f }))}
+          />
+          <Select
+            value={forecastStatusFilter}
+            placeholder="All forecast statuses"
+            allowClear
+            style={{ width: 200 }}
+            onChange={setForecastStatusFilter}
+            options={(Object.keys(FORECAST_STATUS_LABELS) as ForecastStatus[])
+              .map((value) => ({ value, label: FORECAST_STATUS_LABELS[value] }))}
           />
           <Select
             value={statusFilter}
@@ -440,6 +461,7 @@ export default function ForecastPage() {
       />
 
       {/* Table */}
+      {isError && <QueryError what="forecasts" onRetry={() => refetch()} />}
       <Card size="small" styles={{ body: { padding: 0 } }}>
         <Table
           dataSource={forecasts}
@@ -448,8 +470,10 @@ export default function ForecastPage() {
           loading={isLoading}
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} forecasts` }}
           size="small"
-          scroll={{ x: 1150 }}
-          locale={{ emptyText: 'No forecasts found. Create your first forecast.' }}
+          scroll={{ x: 1340 }}
+          locale={{ emptyText: search || fy || statusFilter || forecastStatusFilter
+            ? 'No forecasts match the filters.'
+            : 'No forecasts yet. Press New Forecast to add one.' }}
         />
       </Card>
 

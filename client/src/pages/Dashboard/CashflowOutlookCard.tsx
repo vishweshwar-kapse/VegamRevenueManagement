@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { InputNumber, Segmented, Skeleton, Space, Typography } from 'antd';
 import { useQuery } from '@tanstack/react-query';
+import QueryError from '@/components/QueryError';
 import dayjs from 'dayjs';
 import { dashboardApi } from '@/api/forecasts';
 import { DashboardCashflow } from '@/types';
-import { fmt } from '@/utils/format';
+import { fmtWhole } from '@/utils/format';
 
 const { Text } = Typography;
 
@@ -16,13 +17,14 @@ interface Props {
 /**
  * Cash in bank by month for a chosen window:
  *   Past N months → actual receipts, by received date.
- *   Next N months → amounts still expected, by expected realization date.
+ *   Next N months → money already received this month at its received date, plus
+ *                   amounts still expected at their expected realization date.
  */
 export default function CashflowOutlookCard({ currency, isMobile }: Props) {
   const [direction, setDirection] = useState<'past' | 'next'>('next');
   const [months, setMonths] = useState(6);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     // Under 'dashboard-summary' so the screens that refresh the dashboard refresh this too.
     queryKey: ['dashboard-summary', 'cashflow', direction, months, currency],
     queryFn: () => dashboardApi.cashflow(direction, months, currency),
@@ -44,7 +46,9 @@ export default function CashflowOutlookCard({ currency, isMobile }: Props) {
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
           <Text strong style={{ fontSize: isMobile ? 13 : 15, color: '#08979c' }}>Cashflow Outlook</Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            {isPast ? 'Actual receipts, by received date' : 'Expected amounts, by expected realization date'}
+            {isPast
+              ? 'Actual receipts, by received date'
+              : 'Received amounts by received date, the rest by expected realization date'}
             {' · '}All amounts in {currency}
           </Text>
         </div>
@@ -68,28 +72,30 @@ export default function CashflowOutlookCard({ currency, isMobile }: Props) {
         </Space>
       </div>
 
-      {isLoading || !cashflow ? (
+      {isError && !cashflow ? (
+        <QueryError what="the cashflow outlook" onRetry={() => refetch()} />
+      ) : isLoading || !cashflow ? (
         <Skeleton active paragraph={{ rows: 2 }} />
       ) : (
         <>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <Text style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color }}>
-              {currency} {fmt(cashflow.total)}
+              {currency} {fmtWhole(cashflow.total)}
             </Text>
             <Text type="secondary" style={{ fontSize: 12 }}>
               {isPast ? 'Received' : 'Expected'} in {monthRangeLabel(cashflow)}
-              {' · '}{cashflow.itemCount} {isPast ? 'receipt' : 'milestone amount'}{cashflow.itemCount === 1 ? '' : 's'}
+              {' · '}{cashflow.itemCount} {isPast ? 'receipt' : 'amount'}{cashflow.itemCount === 1 ? '' : 's'}
             </Text>
           </div>
-          {isPast && cashflow.undatedReceipts > 0 && (
-            <div style={{ fontSize: 10, color: '#d46b08', marginTop: 8 }}>
+          {cashflow.undatedReceipts > 0 && (
+            <div style={{ fontSize: 11, color: '#d46b08', marginTop: 8 }}>
               Not included: {cashflow.undatedReceipts} receipt{cashflow.undatedReceipts === 1 ? '' : 's'} without a received date.
               Add the date in the invoice drawer to include {cashflow.undatedReceipts === 1 ? 'it' : 'them'}.
             </div>
           )}
           {!isPast && (
-            <div style={{ fontSize: 10, color: '#8c8c8c', marginTop: 8 }}>
-              Amounts whose expected realization date has already passed are not shown.
+            <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 8 }}>
+              Unpaid amounts whose expected realization date has already passed are not shown.
             </div>
           )}
         </>

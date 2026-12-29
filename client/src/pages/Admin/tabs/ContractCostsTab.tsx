@@ -343,7 +343,7 @@ function CostStructureSection({ customer }: { customer: Customer }) {
                   </Form.Item>
                 </Col>
                 <Col style={{ width: 32 }}>
-                  <Tooltip title="Remove">
+                  <Tooltip title="Delete role">
                     <Button
                       size="small"
                       danger

@@ -249,7 +249,7 @@ export default function CurrencyRatesPage() {
       }))
     );
     setDirty(true);
-    message.success(`Currency updated to ${normalized}`);
+    message.success(`Currency renamed to ${normalized} — press Save to keep this change`);
   };
 
   const removeCurrency = (cur: string) => {
@@ -284,7 +284,7 @@ export default function CurrencyRatesPage() {
       return next;
     });
     setDirty(true);
-    message.success(`Currency ${cur} removed`);
+    message.success(`Currency ${cur} deleted — press Save to keep this change`);
   };
 
   const monthTables = useMemo(() => {
@@ -341,14 +341,14 @@ export default function CurrencyRatesPage() {
           }
           extra={
             canEdit && (
-              <Tooltip title="Remove month">
+              <Tooltip title="Delete month">
                 <Popconfirm
-                  title="Remove this month?"
+                  title="Delete this month?"
                   onConfirm={() => removeRow(rowIndex)}
-                  okText="Remove"
+                  okText="Delete"
                   okButtonProps={{ danger: true }}
                 >
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                  <Button size="small" danger icon={<DeleteOutlined />} />
                 </Popconfirm>
               </Tooltip>
             )
@@ -405,10 +405,10 @@ export default function CurrencyRatesPage() {
             Save
           </Button>
           <Popconfirm
-            title={`Remove ${cur}?`}
+            title={`Delete ${cur}?`}
             description="This will delete all values for this currency from every month."
             onConfirm={() => removeCurrency(cur)}
-            okText="Remove"
+            okText="Delete"
             okButtonProps={{ danger: true }}
           >
             <Button size="small" danger icon={<DeleteOutlined />} />

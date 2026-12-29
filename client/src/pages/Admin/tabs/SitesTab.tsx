@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import {
-  Button, Table, Tag, Space, Tooltip, Popconfirm, message, Typography, Empty,
+  Button, Table, Tag, Space, Tooltip, message, Typography, Empty,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, StopOutlined, StarFilled,
+  PlusOutlined, EditOutlined, StarFilled,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import ActiveToggleButton from '@/components/ActiveToggleButton';
 import { customerPlantsApi } from '@/api/customerPlants';
 import { CustomerPlant } from '@/types';
 import SiteFormDrawer from '../SiteFormDrawer';
@@ -32,6 +33,7 @@ export default function SitesTab({ customerId }: Props) {
       qc.invalidateQueries({ queryKey: ['plants', customerId] });
       message.success('Site deactivated');
     },
+    onError: (err: any) => message.error(err?.response?.data?.message || 'Failed to deactivate site'),
   });
 
   const plants: CustomerPlant[] = (data?.data as any)?.data || [];
@@ -114,16 +116,11 @@ export default function SitesTab({ customerId }: Props) {
               onClick={() => openEdit(record)}
             />
           </Tooltip>
-          <Tooltip title="Deactivate">
-            <Popconfirm
-              title="Deactivate this site?"
-              onConfirm={() => deactivateMutation.mutate(record._id)}
-              okText="Yes"
-              cancelText="No"
-            >
-              <Button size="small" danger icon={<StopOutlined />} />
-            </Popconfirm>
-          </Tooltip>
+          <ActiveToggleButton
+            active
+            noun="site"
+            onConfirm={() => deactivateMutation.mutate(record._id)}
+          />
         </Space>
       ),
     },
@@ -131,12 +128,12 @@ export default function SitesTab({ customerId }: Props) {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
         <Text type="secondary" style={{ fontSize: 13 }}>
           Physical and administrative sites for this customer. Each site has its own location, tax, and commercial settings.
         </Text>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          Add Site
+          New Site
         </Button>
       </div>
 
@@ -147,6 +144,7 @@ export default function SitesTab({ customerId }: Props) {
         loading={isLoading}
         size="small"
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{
           emptyText: (
             <Empty
@@ -154,7 +152,7 @@ export default function SitesTab({ customerId }: Props) {
               image={Empty.PRESENTED_IMAGE_SIMPLE}
             >
               <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-                Add First Site
+                New Site
               </Button>
             </Empty>
           ),

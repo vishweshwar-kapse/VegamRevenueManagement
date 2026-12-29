@@ -8,7 +8,7 @@ import {
   StatusActivity, StatusActivityEntityType, ForecastStatus, POStatus, InvoiceStatus,
 } from '@/types';
 import {
-  FORECAST_STATUS_LABELS, PO_STATUS_COLORS, INVOICE_STATUS_COLORS,
+  FORECAST_STATUS_LABELS, PO_STATUS_COLORS, PO_STATUS_LABELS, INVOICE_STATUS_COLORS,
   INVOICE_STATUS_LABELS,
 } from '@/constants/theme';
 import { sowStatusHistoryLabel } from '@/utils/sowStatus';
@@ -22,17 +22,21 @@ const ENTITY_LABELS: Record<StatusActivityEntityType, string> = {
   sow: 'SoW',
   po: 'PO',
   invoice: 'Invoice',
+  expenditure: 'Expenditure',
 };
 
 function statusLabel(type: StatusActivityEntityType, status?: string): string {
+  // Expenditure entries hold the month's total before and after, e.g. "EUR 1,000".
+  if (type === 'expenditure') return status || 'None';
   if (!status) return 'Created';
   if (type === 'forecast') return FORECAST_STATUS_LABELS[status as ForecastStatus] || status;
   if (type === 'sow') return sowStatusHistoryLabel(status);
-  if (type === 'po') return status.charAt(0).toUpperCase() + status.slice(1);
+  if (type === 'po') return PO_STATUS_LABELS[status as POStatus] || status;
   return INVOICE_STATUS_LABELS[status as InvoiceStatus] || status;
 }
 
 function statusColor(type: StatusActivityEntityType, status: string): string | undefined {
+  if (type === 'expenditure') return 'purple';
   if (type === 'po') return PO_STATUS_COLORS[status as POStatus];
   if (type === 'invoice') return INVOICE_STATUS_COLORS[status as InvoiceStatus];
   return undefined;
@@ -80,7 +84,7 @@ export default function ActivityLogPage() {
       render: (_: unknown, event: StatusActivity) => <Text code>{event.entityNumber}</Text>,
     },
     {
-      title: 'Status change',
+      title: 'Status / amount change',
       key: 'transition',
       width: 250,
       render: (_: unknown, event: StatusActivity) => (
@@ -141,7 +145,7 @@ export default function ActivityLogPage() {
       <div style={{ marginBottom: 16 }}>
         <Title level={4} style={{ margin: 0 }}>Activity Log</Title>
         <Text type="secondary">
-          Status history across Forecasts, SoWs, POs, and Invoices. History is recorded from deployment onward.
+          Status history across Forecasts, SoWs, POs and Invoices, and changes to monthly Expenditure. History is recorded from deployment onward.
         </Text>
       </div>
 

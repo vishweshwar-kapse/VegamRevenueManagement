@@ -10,14 +10,15 @@ import dayjs, { Dayjs } from 'dayjs';
 import { posApi, CreatePOPayload } from '@/api/pos';
 import { sowsApi } from '@/api/sows';
 import { forecastsApi } from '@/api/forecasts';
-import { PO, SOW, Customer } from '@/types';
+import { PO, POStatus, SOW, Customer } from '@/types';
 import type { ForecastMilestoneBreakdownItem } from '@/types';
 import { useAuthStore } from '@/store/authStore';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
-import { realizationAfterRecognitionChange } from '@/utils/creditPeriod';
+import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
+import { allocatePOValue, AllocationRow } from '@/utils/poAllocation';
 import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
-import { COLORS, FONT_SIZE } from '@/constants/theme';
+import { COLORS, FONT_SIZE, PO_STATUS_OPTIONS, PO_STATUS_DESCRIPTIONS } from '@/constants/theme';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -27,13 +28,6 @@ interface Props {
   po: PO | null;
   onClose: () => void;
   onSuccess: () => void;
-}
-
-/** What this PO applies to one linked SOW. */
-interface AllocationRow {
-  sowId: string;
-  amount: number;
-  milestoneAllocations: { sowMilestoneId: string; amount: number }[];
 }
 
 interface MilestoneAllocationRow {
@@ -83,47 +77,6 @@ function savedAllocationsOf(po: PO | null): AllocationRow[] {
       sowMilestoneId: item.sowMilestoneId,
       amount: item.amount,
     })),
-  }));
-}
-
-/**
- * Spread the PO value over the linked SOWs' milestones, earliest recognition first
- * within each SOW. Amounts this PO already holds are kept as far as the value
- * allows; the rest goes to milestones that other POs have not covered.
- */
-function allocatePOValue(
-  poValue: number,
-  sows: SOW[],
-  saved: AllocationRow[],
-  coveredByOtherPOs: Map<string, number>,
-): AllocationRow[] {
-  let remaining = poValue;
-  const take = (wanted: number) => {
-    const amount = Math.round(Math.max(Math.min(wanted, remaining), 0) * 100) / 100;
-    remaining -= amount;
-    return amount;
-  };
-  const savedAmounts = new Map(saved.flatMap((allocation) =>
-    allocation.milestoneAllocations.map((item) => [item.sowMilestoneId, item.amount] as const)));
-  const rows = sows.map((sow) => ({
-    sowId: sow._id,
-    items: (sow.milestones || [])
-      .filter((milestone) => !!milestone._id)
-      .sort((a, b) => (a.recognitionDate || '').localeCompare(b.recognitionDate || ''))
-      .map((milestone) => ({
-        sowMilestoneId: milestone._id!,
-        limit: Number(milestone.amount) - (coveredByOtherPOs.get(milestone._id!) || 0),
-        amount: 0,
-      })),
-  }));
-  const items = rows.flatMap((row) => row.items);
-  items.forEach((item) => { item.amount = take(savedAmounts.get(item.sowMilestoneId) || 0); });
-  items.forEach((item) => { item.amount += take(item.limit - item.amount); });
-
-  return rows.map((row) => ({
-    sowId: row.sowId,
-    amount: row.items.reduce((sum, item) => sum + item.amount, 0),
-    milestoneAllocations: row.items.map(({ sowMilestoneId, amount }) => ({ sowMilestoneId, amount })),
   }));
 }
 
@@ -378,7 +331,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
   const handleFinish = (values: any) => {
     const validAllocations = allocations.filter((a) => a.amount > 0);
     if (validAllocations.length === 0) {
-      message.error('Link at least one SOW with milestones that other POs have not fully covered');
+      message.error('Link at least one SoW with milestones that other POs have not fully covered');
       return;
     }
     if (validAllocations.some((allocation) => {
@@ -386,7 +339,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
       const milestoneTotal = allocation.milestoneAllocations.reduce((sum, item) => sum + item.amount, 0);
       return !sow?.milestones?.length || Math.abs(milestoneTotal - allocation.amount) > 0.01;
     })) {
-      message.error('Every linked SOW must have milestones for this PO to cover');
+      message.error('Every linked SoW must have milestones for this PO to cover');
       return;
     }
 
@@ -494,6 +447,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
           format="MMM YYYY"
           allowClear={false}
           value={toMonth(value)}
+          disabledDate={disableBeforeRecognition(toMonth(row.recognitionDate), 'month')}
           onChange={(month) => month && updateMilestoneDates(row.sowMilestoneId, {
             realizationDate: month.startOf('month').format('YYYY-MM-DD'),
           })}
@@ -514,7 +468,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
 
   return (
     <Drawer
-      title={isEdit ? `Edit PO: ${po?.poNumber}` : 'Register Purchase Order'}
+      title={isEdit ? `Edit PO: ${po?.poNumber}` : 'New PO'}
       open={open}
       onClose={onClose}
       maskClosable={false}
@@ -529,57 +483,58 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
           <Space>
             <Button onClick={onClose}>Cancel</Button>
             <Button type="primary" loading={mutation.isPending} disabled={isCustomerPOsLoading} onClick={() => form.submit()}>
-              {isEdit ? 'Save Changes' : 'Register PO'}
+              {isEdit ? 'Save Changes' : 'Create PO'}
             </Button>
           </Space>
         </div>
       }
     >
       <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional">
-        {/* ── Customer & Site ─────────────────────────────────────────── */}
         <SectionLabel>Customer & Site</SectionLabel>
-
-        <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Select a customer' }]}>
-          <Select
-            showSearch
-            placeholder="Select customer"
-            disabled={isEdit}
-            options={customers.map((c) => ({ value: c._id, label: c.displayName || c.name }))}
-            filterOption={(input, option) =>
-              String(option?.label).toLowerCase().includes(input.toLowerCase())
-            }
-            onChange={(id) => {
-              setSelectedCustomerId(id);
-              setSelectedPlantId('');
-              setLinkedSOWIds([]);
-              setDateEdits({});
-              form.setFieldsValue({ plantId: undefined });
-            }}
-          />
-        </Form.Item>
-
-        <Form.Item name="plantId" label="Site" extra="Optional — the site that issued this PO">
-          <Select
-            showSearch
-            allowClear
-            placeholder="Select site (optional)"
-            disabled={isEdit || !selectedCustomerId}
-            options={plants.map((p) => ({ value: p._id, label: `${p.plantName} (${p.plantCode})` }))}
-            filterOption={(input, option) =>
-              String(option?.label).toLowerCase().includes(input.toLowerCase())
-            }
-            onChange={(id) => {
-              setSelectedPlantId(id || '');
-              // Drop linked SoWs that belong to another site.
-              if (id) {
-                setLinkedSOWIds((current) => current.filter((sowId) => {
-                  const sow = sowById.get(sowId);
-                  return !!sow?.plantId && getId(sow.plantId as any) === id;
-                }));
+        {/* Side by side on wide screens to keep this section short. */}
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', columnGap: 12 }}>
+          <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Select a customer' }]}>
+            <Select
+              showSearch
+              placeholder="Select customer"
+              disabled={isEdit}
+              options={customers.map((c) => ({ value: c._id, label: c.displayName || c.name }))}
+              filterOption={(input, option) =>
+                String(option?.label).toLowerCase().includes(input.toLowerCase())
               }
-            }}
-          />
-        </Form.Item>
+              onChange={(id) => {
+                setSelectedCustomerId(id);
+                setSelectedPlantId('');
+                setLinkedSOWIds([]);
+                setDateEdits({});
+                form.setFieldsValue({ plantId: undefined });
+              }}
+            />
+          </Form.Item>
+
+          <Form.Item name="plantId" label="Site">
+            <Select
+              showSearch
+              allowClear
+              placeholder="Optional: the site that issued this PO"
+              disabled={isEdit || !selectedCustomerId}
+              options={plants.map((p) => ({ value: p._id, label: `${p.plantName} (${p.plantCode})` }))}
+              filterOption={(input, option) =>
+                String(option?.label).toLowerCase().includes(input.toLowerCase())
+              }
+              onChange={(id) => {
+                setSelectedPlantId(id || '');
+                // Drop linked SoWs that belong to another site.
+                if (id) {
+                  setLinkedSOWIds((current) => current.filter((sowId) => {
+                    const sow = sowById.get(sowId);
+                    return !!sow?.plantId && getId(sow.plantId as any) === id;
+                  }));
+                }
+              }}
+            />
+          </Form.Item>
+        </div>
 
         {selectedCustomerId && (
           <Alert
@@ -628,14 +583,29 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
         </div>
 
         {isEdit && (
-          <Form.Item name="status" label="Status" style={{ maxWidth: 220 }}>
+          <Form.Item
+            name="status"
+            label="Status"
+            style={{ maxWidth: 420 }}
+            extra="Received, Partially Invoiced and Fully Invoiced follow the invoices raised against the PO. Choose Cancelled to cancel it, or Received to reinstate a cancelled PO."
+          >
             <Select
-              options={[
-                { value: 'open',      label: 'Open' },
-                { value: 'partial',   label: 'Partial' },
-                { value: 'closed',    label: 'Closed' },
-                { value: 'cancelled', label: 'Cancelled' },
-              ]}
+              optionLabelProp="label"
+              options={PO_STATUS_OPTIONS.map((option) => ({
+                ...option,
+                // Only Cancelled is set by hand; a cancelled PO can go back to Received.
+                disabled: option.value !== po?.status
+                  && option.value !== 'cancelled'
+                  && !(po?.status === 'cancelled' && option.value === 'open'),
+              }))}
+              optionRender={(option) => (
+                <div>
+                  <div>{option.label}</div>
+                  <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, whiteSpace: 'normal' }}>
+                    {PO_STATUS_DESCRIPTIONS[option.value as POStatus]}
+                  </Text>
+                </div>
+              )}
             />
           </Form.Item>
         )}
@@ -659,7 +629,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
 
         {/* ── SOW Allocation ──────────────────────────────────────────── */}
         <SectionLabel>
-          Link to SOWs
+          Link to SoWs
           <Tag style={{ marginLeft: 8, fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>
             {allocations.length}
           </Tag>
@@ -673,7 +643,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
           mode="multiple"
           showSearch
           allowClear
-          placeholder={selectedCustomerId ? 'Select SOWs to allocate' : 'Select a customer first'}
+          placeholder={selectedCustomerId ? 'Select SoWs to allocate' : 'Select a customer first'}
           disabled={!selectedCustomerId}
           style={{ width: '100%', marginBottom: 12 }}
           value={linkedSOWIds}

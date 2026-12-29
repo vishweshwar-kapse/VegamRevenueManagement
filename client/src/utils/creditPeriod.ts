@@ -8,7 +8,7 @@ export function creditPeriodDaysFor(customer?: Customer, plant?: CustomerPlant):
 }
 
 /** Recognition dates are kept as the last Friday of the recognition month. */
-function lastFridayOf(month: Dayjs): Dayjs {
+export function lastFridayOf(month: Dayjs): Dayjs {
   const lastDay = month.endOf('month').startOf('day');
   return lastDay.subtract((lastDay.day() + 2) % 7, 'day');
 }
@@ -35,9 +35,38 @@ export function realizationAfterRecognitionChange(
   unit: 'month' | 'day',
 ): Dayjs | null {
   const next = autoRealizationDate(nextRecognition, creditDays);
-  if (!next) return currentRealization ?? null;
+  if (!next) {
+    // No credit period to work from: clear a date the new recognition has passed.
+    return isBeforeRecognition(nextRecognition, currentRealization, unit) ? null : currentRealization ?? null;
+  }
   const previous = autoRealizationDate(previousRecognition, creditDays);
   const untouched = !currentRealization || (!!previous && currentRealization.isSame(previous, unit));
-  if (!untouched) return currentRealization ?? null;
-  return unit === 'month' ? next.startOf('month') : next;
+  const auto = unit === 'month' ? next.startOf('month') : next;
+  if (!untouched) {
+    // A date set by hand is kept unless the new recognition is now after it.
+    return currentRealization && nextRecognition && isBeforeRecognition(nextRecognition, currentRealization, unit)
+      ? auto
+      : currentRealization ?? null;
+  }
+  return auto;
 }
+
+/**
+ * True when a realization comes before its recognition (the last Friday of the
+ * recognition month). Where realization is picked as a month, the same month is
+ * allowed: the server stores it as the recognition date.
+ */
+export function isBeforeRecognition(
+  recognitionMonth: Dayjs | null | undefined,
+  realization: Dayjs | null | undefined,
+  unit: 'month' | 'day',
+): boolean {
+  if (!recognitionMonth || !realization) return false;
+  return unit === 'month'
+    ? realization.isBefore(recognitionMonth, 'month')
+    : realization.isBefore(lastFridayOf(recognitionMonth), 'day');
+}
+
+/** A DatePicker disabledDate that blocks realizations before the recognition. */
+export const disableBeforeRecognition = (recognitionMonth: Dayjs | null | undefined, unit: 'month' | 'day') =>
+  (current: Dayjs) => isBeforeRecognition(recognitionMonth, current, unit);

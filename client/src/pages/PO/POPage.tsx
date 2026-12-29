@@ -7,6 +7,7 @@ import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, FileTextOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import QueryError from '@/components/QueryError';
 import dayjs from 'dayjs';
 import { posApi } from '@/api/pos';
 import { customersApi } from '@/api/customers';
@@ -14,15 +15,16 @@ import { customerPlantsApi } from '@/api/customerPlants';
 import { sowsApi } from '@/api/sows';
 import { PO, POStatus, Customer, CustomerPlant, SOW } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
-import { PO_STATUS_COLORS, COLORS, FONT_SIZE } from '@/constants/theme';
+import { PO_STATUS_COLORS, PO_STATUS_LABELS, PO_STATUS_OPTIONS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
 import { getFYOptions } from '@/utils/forecastBulk';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import { saveBlob, today, FailedRow } from '@/utils/excelBulk';
 import {
   PoRefData, generateTemplate, parseAndValidate, buildPoErrorWorkbook,
-  exportPos, payloadToFailedRow,
+  exportPos,
 } from '@/utils/poBulk';
+import { rejectedRows, fetchAllPages } from '@/utils/bulkRules';
 import POFormDrawer from './POFormDrawer';
 import { CurrencyAmounts, CurrencyTotal, sumByCurrency } from '@/components/CurrencyTotals/CurrencyTotals';
 
@@ -30,6 +32,13 @@ const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
 
 const FY_OPTIONS = getFYOptions();
+// Same hues as the status tags (blue / gold / green / red).
+const STATUS_TEXT_COLORS: Record<POStatus, string> = {
+  open: COLORS.primary,
+  partial: '#d48806',
+  closed: COLORS.success,
+  cancelled: COLORS.error,
+};
 const CURRENT_FY = FY_OPTIONS[1];
 
 export default function POPage() {
@@ -45,7 +54,7 @@ export default function POPage() {
   const [fyFilter, setFyFilter] = useState<string | undefined>(CURRENT_FY);
   const [search, setSearch] = useState('');
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['pos', fyFilter, statusFilter],
     queryFn: () => posApi.list({ fy: fyFilter, status: statusFilter, limit: 200 }),
     enabled: isForecastUser,
@@ -65,7 +74,7 @@ export default function POPage() {
   const deactivateMutation = useMutation({
     mutationFn: (id: string) => posApi.deactivate(id),
     onSuccess: () => {
-      message.success('PO removed');
+      message.success('PO deleted');
       qc.invalidateQueries({ queryKey: ['pos'] });
       qc.invalidateQueries({ queryKey: ['sows'] });
       qc.invalidateQueries({ queryKey: ['forecasts'] });
@@ -87,14 +96,14 @@ export default function POPage() {
   // ── Bulk upload ────────────────────────────────────────────────────────────
   // Reference data restricted to what THIS user can access (admins see all).
   const loadRefData = async (): Promise<PoRefData> => {
-    const [cRes, pRes, sRes] = await Promise.all([
+    const [cRes, pRes, allSows, allPos] = await Promise.all([
       customersApi.list({ isActive: true, limit: 500 }),
       customerPlantsApi.listAll(),
-      sowsApi.list({ limit: 500 }),
+      fetchAllPages<SOW>((page, limit) => sowsApi.list({ page, limit })),
+      fetchAllPages<PO>((page, limit) => posApi.list({ page, limit })),
     ]);
     const allCustomers: Customer[] = (cRes.data as any)?.data || [];
     const allPlants: CustomerPlant[] = (pRes.data as any)?.data || [];
-    const allSows: SOW[] = (sRes.data as any)?.data || [];
 
     const isAdmin = currentUser?.role === 'finance_admin';
     const idOf = (x: unknown) => (typeof x === 'string' ? x : (x as { _id: string })?._id);
@@ -105,6 +114,7 @@ export default function POPage() {
       customers: isAdmin ? allCustomers : allCustomers.filter((c) => aCust.includes(c._id)),
       plants: isAdmin ? allPlants : allPlants.filter((p) => aSite.includes(p._id)),
       sows: isAdmin ? allSows : allSows.filter((s) => aCust.includes(String(idOf(s.customerId)))),
+      pos: allPos,
     };
   };
 
@@ -120,7 +130,7 @@ export default function POPage() {
   const handleUpload = async (file: File) => {
     try {
       const ref = await loadRefData();
-      const { valid, failed, totalDataRows } = await parseAndValidate(file, ref);
+      const { valid, failed, totalDataRows, totalRecords } = await parseAndValidate(file, ref);
       if (totalDataRows === 0) {
         message.warning('The uploaded file has no data rows.');
         return;
@@ -134,7 +144,7 @@ export default function POPage() {
           uploaded += 1;
         } catch (err: any) {
           const msg = err?.response?.data?.message || err?.response?.data?.errors?.[0]?.msg || 'Server rejected this record';
-          serverFailed.push(payloadToFailedRow(item.payload, ref, msg));
+          serverFailed.push(...rejectedRows(item.rows, msg));
         }
       }
 
@@ -150,7 +160,7 @@ export default function POPage() {
         saveBlob(await buildPoErrorWorkbook(ref, allFailed), `po-upload-errors-${today()}.xlsx`);
         Modal.warning({
           title: 'Some records could not be uploaded',
-          content: `${uploaded} of ${totalDataRows} record(s) uploaded. ${allFailed.length} failed validation — a file with only the failed rows has been downloaded, with the reason commented on each flagged cell.`,
+          content: `${uploaded} of ${totalRecords} record(s) uploaded. ${allFailed.length} row(s) could not be uploaded — a file with only those rows has been downloaded, with the reason commented on each flagged cell.`,
         });
       } else {
         Modal.success({
@@ -177,8 +187,12 @@ export default function POPage() {
 
   // Kept apart per currency: amounts are never converted for display.
   const totalValue: CurrencyTotal[] = sumByCurrency(pos, (p) => p.currency, (p) => p.poValue || 0);
-  const open = pos.filter((p) => p.status === 'open').length;
-  const partial = pos.filter((p) => p.status === 'partial').length;
+  // Count of POs in each status, every status listed even at 0.
+  const statusCounts = PO_STATUS_OPTIONS.map(({ value, label }) => ({
+    value,
+    label,
+    count: pos.filter((p) => p.status === value).length,
+  }));
 
   const columns = [
     {
@@ -213,24 +227,37 @@ export default function POPage() {
       render: (_: unknown, r: PO) => {
         const linkedSows = (r.linkedSOWIds || [])
           .filter((linkedSOW): linkedSOW is SOW => typeof linkedSOW !== 'string');
-        const sowIds = linkedSows.map((linkedSOW) => linkedSOW.sowId).filter(Boolean);
-        const forecastIds = Array.from(new Set(linkedSows.flatMap((linkedSOW) => {
+        const sows = linkedSows.filter((linkedSOW) => linkedSOW.sowId)
+          .map((linkedSOW) => ({ id: linkedSOW.sowId, title: linkedSOW.title }));
+        // One tag per forecast, with its title for the hover text.
+        const forecasts = new Map<string, string | undefined>();
+        for (const linkedSOW of linkedSows) {
           const forecast = linkedSOW.forecastId;
-          return forecast && typeof forecast !== 'string' ? [forecast.forecastId] : [];
-        })));
+          if (forecast && typeof forecast !== 'string' && forecast.forecastId) {
+            forecasts.set(forecast.forecastId, forecast.title);
+          }
+        }
 
         return (
           <Space direction="vertical" size={2}>
             <Space wrap size={[4, 4]}>
               <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>SoW</Text>
-              {sowIds.length
-                ? sowIds.map((id) => <Tag key={id} icon={<FileTextOutlined />}>{id}</Tag>)
+              {sows.length
+                ? sows.map(({ id, title }) => (
+                  <Tooltip key={id} title={title || 'No title'}>
+                    <Tag icon={<FileTextOutlined />} style={{ cursor: 'default' }}>{id}</Tag>
+                  </Tooltip>
+                ))
                 : <Text type="secondary">—</Text>}
             </Space>
             <Space wrap size={[4, 4]}>
               <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>Forecast</Text>
-              {forecastIds.length
-                ? forecastIds.map((id) => <Tag key={id} color="blue">{id}</Tag>)
+              {forecasts.size
+                ? [...forecasts].map(([id, title]) => (
+                  <Tooltip key={id} title={title || 'No title'}>
+                    <Tag color="blue" style={{ cursor: 'default' }}>{id}</Tag>
+                  </Tooltip>
+                ))
                 : <Text type="secondary">—</Text>}
             </Space>
           </Space>
@@ -258,9 +285,9 @@ export default function POPage() {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 100,
+      width: 140,
       render: (s: POStatus) => (
-        <Tag color={PO_STATUS_COLORS[s]}>{s.charAt(0).toUpperCase() + s.slice(1)}</Tag>
+        <Tag color={PO_STATUS_COLORS[s]}>{PO_STATUS_LABELS[s] || s}</Tag>
       ),
     },
     {
@@ -272,12 +299,12 @@ export default function POPage() {
           <Tooltip title="Edit">
             <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
           </Tooltip>
-          <Tooltip title="Remove">
+          <Tooltip title="Delete">
             <Popconfirm
-              title="Remove this PO?"
-              description="Signed amounts on linked SOWs and forecasts will be recalculated."
+              title="Delete this PO?"
+              description="Signed amounts on linked SoWs and forecasts will be recalculated."
               onConfirm={() => deactivateMutation.mutate(r._id)}
-              okText="Remove"
+              okText="Delete"
               okButtonProps={{ danger: true }}
             >
               <Button size="small" danger icon={<DeleteOutlined />} />
@@ -302,38 +329,50 @@ export default function POPage() {
         <div>
           <Title level={isMobile ? 5 : 4} style={{ margin: 0 }}>Purchase Orders</Title>
           <Text type="secondary" style={{ fontSize: FONT_SIZE.md }}>
-            Register customer POs and confirm SOW value
+            Register customer POs and confirm SoW value
           </Text>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          {!isMobile && 'Register PO'}
+          {isMobile ? 'New' : 'New PO'}
         </Button>
       </div>
 
       {/* Summary strip */}
       <Row gutter={[10, 10]} style={{ marginBottom: 16 }}>
-        {[
-          { label: 'Total PO Value', value: totalValue as number | CurrencyTotal[], color: COLORS.primary },
-          { label: 'Open',           value: open,       color: COLORS.success },
-          { label: 'Partial',        value: partial,    color: COLORS.purple },
-        ].map((item) => (
-          <Col xs={8} key={item.label}>
-            <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
-              {Array.isArray(item.value) ? (
-                <>
-                  <div style={{ fontSize: FONT_SIZE.xs, color: 'rgba(0,0,0,0.45)', marginBottom: 4 }}>{item.label}</div>
-                  <CurrencyAmounts totals={item.value} color={item.color} fontSize={isMobile ? FONT_SIZE.lg : FONT_SIZE.xl} />
-                </>
-              ) : (
-                <Statistic
-                  title={<span style={{ fontSize: FONT_SIZE.xs }}>{item.label}</span>}
-                  value={item.value}
-                  valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
-                />
-              )}
-            </Card>
-          </Col>
-        ))}
+        <Col xs={12} sm={5}>
+          <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
+            <Statistic
+              title={<span style={{ fontSize: FONT_SIZE.xs }}>Total POs</span>}
+              value={pos.length}
+              valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: COLORS.primary }}
+            />
+          </Card>
+        </Col>
+        <Col xs={12} sm={7}>
+          <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 4 }}>
+              Total PO Value
+            </Text>
+            <CurrencyAmounts totals={totalValue} color={COLORS.primary} fontSize={isMobile ? FONT_SIZE.lg : FONT_SIZE.xl} />
+          </Card>
+        </Col>
+        <Col xs={24} sm={12}>
+          <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 4 }}>
+              POs by status
+            </Text>
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 8 }}>
+              {statusCounts.map((item) => (
+                <div key={item.value}>
+                  <div style={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: STATUS_TEXT_COLORS[item.value] }}>
+                    {item.count}
+                  </div>
+                  <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{item.label}</Text>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </Col>
       </Row>
 
       {/* Filters */}
@@ -351,14 +390,9 @@ export default function POPage() {
             value={statusFilter}
             placeholder="All statuses"
             allowClear
-            style={{ width: 150 }}
+            style={{ width: 180 }}
             onChange={setStatusFilter}
-            options={[
-              { value: 'open',      label: 'Open' },
-              { value: 'partial',   label: 'Partial' },
-              { value: 'closed',    label: 'Closed' },
-              { value: 'cancelled', label: 'Cancelled' },
-            ]}
+            options={PO_STATUS_OPTIONS}
           />
           <Input
             prefix={<SearchOutlined />}
@@ -374,13 +408,14 @@ export default function POPage() {
       {/* Bulk Upload */}
       <BulkUploadSection
         title="Bulk Upload"
-        description="Download the template, fill in your POs (one SOW allocation per row), and upload. Download exports the currently filtered records."
+        description="Download the template, fill in your POs (one SoW allocation per row), and upload. Download exports the currently filtered records."
         onDownloadTemplate={handleDownloadTemplate}
         onUpload={handleUpload}
         onExport={handleExport}
       />
 
       {/* Table */}
+      {isError && <QueryError what="purchase orders" onRetry={() => refetch()} />}
       <Card size="small" styles={{ body: { padding: 0 } }}>
         <Table
           dataSource={pos}
@@ -390,7 +425,9 @@ export default function POPage() {
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} POs` }}
           size="small"
           scroll={{ x: 1060 }}
-          locale={{ emptyText: 'No purchase orders found. Register your first PO.' }}
+          locale={{ emptyText: search || fyFilter || statusFilter
+            ? 'No purchase orders match the filters.'
+            : 'No purchase orders yet. Press New PO to add one.' }}
         />
       </Card>
 

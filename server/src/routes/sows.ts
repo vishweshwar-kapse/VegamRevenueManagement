@@ -21,7 +21,9 @@ import {
   fiscalYearOf,
   fyDateRangeUTC,
   lastFridayOfMonth,
+  realizationOnOrAfterRecognition,
 } from '../utils/fiscalYear';
+import { createError } from '../middleware/errorHandler';
 import {
   formatMilestoneId,
   generateMilestoneSeries,
@@ -61,7 +63,10 @@ function normalizeSOWMilestones(
     const sequence = parseMilestoneSequence(milestoneNo, 'S', series);
     if (sequence) usedSequences.add(sequence);
     const recognitionDate = lastFridayOfMonth(new Date(milestone.recognitionDate));
-    const realizationDate = new Date(milestone.realizationDate);
+    const checked = realizationOnOrAfterRecognition(
+      recognitionDate, new Date(milestone.realizationDate), milestone.description ? `milestone "${milestone.description}"` : 'a milestone');
+    if ('error' in checked) throw createError(checked.error, 400);
+    const realizationDate = checked.date;
     return {
       ...(milestone._id ? { _id: new mongoose.Types.ObjectId(milestone._id) } : {}),
       ...(milestoneNo ? { milestoneNo } : {}),
@@ -313,7 +318,7 @@ router.get(
     try {
       const sow = await SOW.findById(req.params.id).populate(POPULATE_OPTIONS);
       if (!sow || !sow.isActive) {
-        res.status(404).json({ success: false, message: 'SOW not found' });
+        res.status(404).json({ success: false, message: 'SoW not found' });
         return;
       }
       res.json({ success: true, data: sow });
@@ -331,8 +336,8 @@ router.post(
   [
     body('customerId').isMongoId().withMessage('Valid customer ID required'),
     body('plantId').isMongoId().withMessage('Valid plant/site ID required'),
-    body('title').trim().notEmpty().withMessage('SOW title is required'),
-    body('sowDate').isISO8601().withMessage('SOW date must be a valid date'),
+    body('title').trim().notEmpty().withMessage('SoW title is required'),
+    body('sowDate').isISO8601().withMessage('SoW date must be a valid date'),
     body('milestones').isArray({ min: 1 }).withMessage('At least one milestone is required'),
     body('milestones.*.description').trim().notEmpty().withMessage('Milestone description is required'),
     body('milestones.*.amount').isFloat({ min: 0.01 }).withMessage('Milestone amount must be greater than zero'),
@@ -427,7 +432,7 @@ router.post(
           return;
         }
         if (new Set(mappedIds).size !== mappedIds.length) {
-          res.status(400).json({ success: false, message: 'Each forecast milestone can only be mapped once per SOW' });
+          res.status(400).json({ success: false, message: 'Each forecast milestone can only be mapped once per SoW' });
           return;
         }
         if (mappedIds.length > 0) {
@@ -557,7 +562,7 @@ router.put(
   [
     body('title').optional().trim().notEmpty(),
     body('description').optional().isString(),
-    body('sowDate').optional().isISO8601().withMessage('SOW date must be a valid date'),
+    body('sowDate').optional().isISO8601().withMessage('SoW date must be a valid date'),
     body('status').optional().isIn(['draft', 'submitted', 'signed', 'cancelled']),
     body('milestones').optional().isArray({ min: 1 }),
     body('milestones.*.description').trim().notEmpty(),
@@ -579,13 +584,13 @@ router.put(
 
       const sow = await SOW.findById(req.params.id);
       if (!sow || !sow.isActive) {
-        res.status(404).json({ success: false, message: 'SOW not found' });
+        res.status(404).json({ success: false, message: 'SoW not found' });
         return;
       }
 
       if (req.user && req.user.role !== 'finance_admin') {
         if (String(sow.ownerId) !== String(req.user._id)) {
-          res.status(403).json({ success: false, message: 'You can only edit your own SOWs' });
+          res.status(403).json({ success: false, message: 'You can only edit your own SoWs' });
           return;
         }
       }
@@ -726,7 +731,7 @@ router.put(
         return;
       }
       if (new Set(mappedIds).size !== mappedIds.length) {
-        res.status(400).json({ success: false, message: 'Each forecast milestone can only be mapped once per SOW' });
+        res.status(400).json({ success: false, message: 'Each forecast milestone can only be mapped once per SoW' });
         return;
       }
       if (mappedIds.length > 0) {
@@ -846,12 +851,12 @@ router.put(
 
       const sow = await SOW.findById(req.params.id);
       if (!sow || !sow.isActive) {
-        res.status(404).json({ success: false, message: 'SOW not found' });
+        res.status(404).json({ success: false, message: 'SoW not found' });
         return;
       }
       const isAdmin = req.user?.role === 'finance_admin';
       if (!isAdmin && String(sow.ownerId) !== String(req.user?._id)) {
-        res.status(403).json({ success: false, message: 'You can only edit your own SOWs' });
+        res.status(403).json({ success: false, message: 'You can only edit your own SoWs' });
         return;
       }
       const milestone = sow.milestones.find((item) => String(item._id) === req.params.milestoneId);
@@ -931,10 +936,15 @@ router.put(
         : null;
 
       const recognition = lastFridayOfMonth(new Date(recognitionDate));
+      const checkedRealization = realizationOnOrAfterRecognition(recognition, new Date(realizationDate), 'this milestone');
+      if ('error' in checkedRealization) {
+        res.status(400).json({ success: false, message: checkedRealization.error });
+        return;
+      }
       if (description !== undefined) milestone.description = description;
       milestone.amount = newAmount;
       milestone.recognitionDate = recognition;
-      milestone.realizationDate = new Date(realizationDate);
+      milestone.realizationDate = checkedRealization.date;
       milestone.fy = fiscalYearOf(recognition);
       milestone.quarter = fiscalQuarterOf(recognition);
       sow.totalValue = sow.milestones.reduce((sum, item) => sum + Number(item.amount), 0);
@@ -987,7 +997,7 @@ router.post(
 
       const sow = await SOW.findById(req.params.id);
       if (!sow || !sow.isActive) {
-        res.status(404).json({ success: false, message: 'SOW not found' });
+        res.status(404).json({ success: false, message: 'SoW not found' });
         return;
       }
 
@@ -1033,13 +1043,13 @@ router.delete(
     try {
       const sow = await SOW.findById(req.params.id);
       if (!sow || !sow.isActive) {
-        res.status(404).json({ success: false, message: 'SOW not found' });
+        res.status(404).json({ success: false, message: 'SoW not found' });
         return;
       }
 
       if (req.user && req.user.role !== 'finance_admin') {
         if (String(sow.ownerId) !== String(req.user._id)) {
-          res.status(403).json({ success: false, message: 'You can only delete your own SOWs' });
+          res.status(403).json({ success: false, message: 'You can only delete your own SoWs' });
           return;
         }
       }
@@ -1055,7 +1065,7 @@ router.delete(
 
       sow.isActive = false;
       await sow.save();
-      res.json({ success: true, message: 'SOW removed' });
+      res.json({ success: true, message: 'SoW removed' });
     } catch (error) {
       next(error);
     }

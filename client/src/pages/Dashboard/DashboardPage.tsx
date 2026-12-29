@@ -1,15 +1,18 @@
 import { useState } from 'react';
-import { Row, Col, Card, Typography, List, Badge, Space, Grid, Select, Skeleton, Alert } from 'antd';
+import { Row, Col, Card, Typography, List, Badge, Space, Grid, Select, Skeleton, Alert, Tag } from 'antd';
 import {
   ExclamationCircleOutlined,
   ClockCircleOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
+import { useAuthStore } from '@/store/authStore';
+import { canOpen } from '@/constants/pageAccess';
 import { useQuery } from '@tanstack/react-query';
+import QueryError from '@/components/QueryError';
 import { dashboardApi } from '@/api/forecasts';
 import { DashboardSummary } from '@/types';
-import { fmt } from '@/utils/format';
+import { fmtWhole } from '@/utils/format';
 import CashflowOutlookCard from './CashflowOutlookCard';
 
 const { Title, Text } = Typography;
@@ -46,6 +49,23 @@ const alertBadgeColor = (s: string) =>
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const role = useAuthStore((s) => s.user?.role);
+  // Tiles and alerts only link to pages the user's role can open.
+  const openIfAllowed = (path?: string) =>
+    (path && canOpen(path, role) ? () => navigate(path) : undefined);
+  // A tile that links somewhere behaves like a button, keyboard included.
+  const linkProps = (path?: string) => {
+    const open = openIfAllowed(path);
+    return open
+      ? {
+        onClick: open,
+        role: 'button',
+        tabIndex: 0,
+        onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
+      }
+      : {};
+  };
+  const tileLink = (path?: string) => (openIfAllowed(path) ? { hoverable: true, ...linkProps(path) } : {});
   const screens = useBreakpoint();
   const isMobile = !screens.md;
 
@@ -58,7 +78,7 @@ export default function DashboardPage() {
     localStorage.setItem('dashboard-currency', value);
   };
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['dashboard-summary', fy, displayCurrency],
     queryFn: () => dashboardApi.summary(fy, displayCurrency),
     placeholderData: (previous) => previous,
@@ -72,8 +92,8 @@ export default function DashboardPage() {
   // Overdue invoices recognized in this FY but due in another one are in neither
   // invoice tile's total, so both tiles point them out.
   const overdueOtherFyNote = counts?.overdueOtherFyInvoices ? (
-    <div style={{ fontSize: 10, color: '#d46b08', marginTop: 4, borderTop: '1px dashed #ffd591', paddingTop: 4 }}>
-      Not included: {counts.overdueOtherFyInvoices} overdue invoice{counts.overdueOtherFyInvoices === 1 ? '' : 's'} due in another FY · {currency} {fmt(summary?.overdueOtherFy || 0)}
+    <div style={{ fontSize: 11, color: '#d46b08', marginTop: 4, borderTop: '1px dashed #ffd591', paddingTop: 4 }}>
+      Not included: {counts.overdueOtherFyInvoices} overdue invoice{counts.overdueOtherFyInvoices === 1 ? '' : 's'} due in another FY · {currency} {fmtWhole(summary?.overdueOtherFy || 0)}
     </div>
   ) : null;
   const countLabel = (n: number | undefined, noun: string) => `${n ?? 0} ${noun}${n === 1 ? '' : 's'}`;
@@ -127,6 +147,7 @@ export default function DashboardPage() {
         />
       )}
 
+      {isError && <QueryError what="the dashboard" onRetry={() => refetch()} />}
       {isLoading ? (
         <Skeleton active paragraph={{ rows: 8 }} />
       ) : (
@@ -150,47 +171,52 @@ export default function DashboardPage() {
               gridTemplateColumns: `repeat(${screens.lg ? 5 : isMobile ? 2 : 3}, minmax(0, 1fr))`,
               gap: 10,
             }}>
-              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/forecast')}
+              <Card className="kpi-card" size="small" {...tileLink('/forecast')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
                 <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Outlook</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#722ed1' }}>
-                  {currency} {fmt(forecast?.totalForecastValue || 0)}
+                  {currency} {fmtWhole(forecast?.totalForecastValue || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.forecasts, 'forecast')}</div>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>{countLabel(counts?.forecasts, 'forecast')}</div>
               </Card>
-              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/forecast')}
+              <Card className="kpi-card" size="small" {...tileLink('/po')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
                 <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Recognized (PO)</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#1677ff' }}>
-                  {currency} {fmt(summary?.revenueForFY || 0)}
+                  {currency} {fmtWhole(summary?.revenueForFY || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.pos, 'PO')}</div>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>{countLabel(counts?.pos, 'PO')}</div>
               </Card>
-              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/payments')}
+              <Card className="kpi-card" size="small" {...tileLink('/payments?tab=aging')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
                 <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Outstanding (Invoiced, excl. Overdue)</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#fa8c16' }}>
-                  {currency} {fmt(summary?.outstandingReceivables || 0)}
+                  {currency} {fmtWhole(summary?.outstandingReceivables || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.outstandingInvoices, 'invoice')}</div>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>{countLabel(counts?.outstandingInvoices, 'invoice')}</div>
                 {overdueOtherFyNote}
               </Card>
-              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/invoices?status=overdue')}
+              <Card className="kpi-card" size="small" {...tileLink('/payments?tab=overdue')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
                 <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Overdue (Realization Delay)</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#ff4d4f' }}>
-                  {currency} {fmt(summary?.overdueReceivables || 0)}
+                  {currency} {fmtWhole(summary?.overdueReceivables || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.overdueInvoices, 'invoice')}</div>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>{countLabel(counts?.overdueInvoices, 'invoice')}</div>
                 {overdueOtherFyNote}
               </Card>
-              <Card className="kpi-card" hoverable size="small" onClick={() => navigate('/payments')}
+              <Card className="kpi-card" size="small" {...tileLink('/reports?tab=receipts')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
                 <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Realized</div>
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#52c41a' }}>
-                  {currency} {fmt(summary?.revenueRealized || 0)}
+                  {currency} {fmtWhole(summary?.revenueRealized || 0)}
                 </div>
-                <div style={{ fontSize: 10, color: '#bfbfbf', marginTop: 2 }}>{countLabel(counts?.realizedInvoices, 'invoice')}</div>
+                <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>{countLabel(counts?.realizedInvoices, 'invoice')}</div>
+                {(counts?.undatedReceipts || 0) > 0 && (
+                  <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>
+                    {countLabel(counts?.undatedReceipts, 'receipt')} without a received date not included
+                  </div>
+                )}
               </Card>
             </div>
           </div>
@@ -224,8 +250,8 @@ export default function DashboardPage() {
                     dataSource={summary.alerts}
                     renderItem={(alert) => (
                       <List.Item
-                        style={{ cursor: 'pointer', paddingLeft: 10, borderRadius: 4, marginBottom: 6, background: '#fafafa', padding: '8px 10px' }}
-                        onClick={() => alert.link && navigate(alert.link)}
+                        {...linkProps(alert.link)}
+                        style={{ cursor: openIfAllowed(alert.link) ? 'pointer' : 'default', paddingLeft: 10, borderRadius: 4, marginBottom: 6, background: '#fafafa', padding: '8px 10px' }}
                         actions={[
                           <Badge count={alert.count} style={{ backgroundColor: alertBadgeColor(alert.severity) }} />,
                         ]}
@@ -233,6 +259,12 @@ export default function DashboardPage() {
                         <List.Item.Meta
                           avatar={<SeverityIcon severity={alert.severity} />}
                           title={<Text style={{ fontSize: isMobile ? 12 : 13 }}>{alert.message}</Text>}
+                          description={alert.action ? (
+                            <Space size={6} wrap style={{ fontSize: isMobile ? 11 : 12 }}>
+                              {alert.owner && <Tag color="blue" style={{ marginInlineEnd: 0 }}>{alert.owner}</Tag>}
+                              <Text type="secondary" style={{ fontSize: isMobile ? 11 : 12 }}>{alert.action}</Text>
+                            </Space>
+                          ) : undefined}
                         />
                       </List.Item>
                     )}

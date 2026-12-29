@@ -24,6 +24,7 @@ import { CustomerPlant } from '@/types';
 import { COUNTRIES, TIMEZONES, CURRENCY_OPTIONS } from '@/constants/masterData';
 import { useSiteForm } from './hooks/useSiteForm';
 import { withFormSection } from './hoc/withFormSection';
+import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
@@ -291,7 +292,7 @@ function DefaultContactItem({ field, index, remove }: ContactItemRenderArgs) {
         }}
       >
         <Text style={{ fontSize: 12, fontWeight: 500 }}>Contact {index + 1}</Text>
-        <Tooltip title="Remove contact">
+        <Tooltip title="Delete contact">
           <Button
             size="small"
             danger
@@ -390,6 +391,7 @@ export default function SiteFormDrawer({
   onClose,
   onSuccess,
 }: Props) {
+  const drawerWidth = useFormDrawerWidth();
   const { form, isEdit, isPending, handleSubmit, handleSubmitFailed } = useSiteForm({
     open,
     customerId,
@@ -401,11 +403,11 @@ export default function SiteFormDrawer({
 
   return (
     <Drawer
-      title={isEdit ? `Edit: ${plant?.plantName}` : 'Add New Site'}
+      title={isEdit ? `Edit Site: ${plant?.plantName}` : 'New Site'}
       open={open}
       onClose={onClose}
       maskClosable={false}
-      width={620}
+      width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

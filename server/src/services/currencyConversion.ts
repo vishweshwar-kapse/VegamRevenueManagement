@@ -27,7 +27,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 /** "YYYY-MM" of a date (UTC, as the app stores dates at UTC midnight). */
 export const monthKeyOf = (date: Date) => `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}`;
 
-const monthLabel = (key: string) => {
+export const monthLabel = (key: string) => {
   const [year, month] = key.split('-').map(Number);
   return `${new Date(Date.UTC(year, month - 1, 1)).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} ${year}`;
 };
@@ -51,6 +51,17 @@ export interface CurrencyConverter {
   /** Spreads a quarter's amount evenly over its three months, converting each. */
   convertQuarter: (amount: number, from: string | undefined, fy: string, quarter: FiscalQuarter) => number;
   report: () => { missing: string[]; estimated: string[] };
+  /**
+   * Months that had an amount to convert but no rate of their own, in month order:
+   * each currency pair with the earlier month whose rate was used, or null when no
+   * rate could be found (the amount was left out).
+   */
+  rateGaps: () => RateGap[];
+}
+
+export interface RateGap {
+  key: string;                                        // "YYYY-MM"
+  pairs: { pair: string; usedKey: string | null }[];  // e.g. "USD → INR", "2026-11"
 }
 
 export async function createCurrencyConverter(requested?: string): Promise<CurrencyConverter> {
@@ -67,6 +78,11 @@ export async function createCurrencyConverter(requested?: string): Promise<Curre
   const missing = new Set<string>();
   const estimated = new Map<string, Set<string>>();
   const cache = new Map<string, { rate: number; sourceKey: string } | null>();
+  const gaps = new Map<string, Map<string, string | null>>(); // month → pair → month used
+  const noteGap = (key: string, pair: string, usedKey: string | null) => {
+    if (!gaps.has(key)) gaps.set(key, new Map());
+    gaps.get(key)!.set(pair, usedKey);
+  };
 
   const resolve = (key: string, from: string) => {
     const cacheKey = `${key}|${from}`;
@@ -90,9 +106,11 @@ export async function createCurrencyConverter(requested?: string): Promise<Curre
     const resolved = resolve(key, source);
     if (!resolved) {
       missing.add(pair);
+      noteGap(key, pair, null);
       return 0;
     }
     if (resolved.sourceKey !== key) {
+      noteGap(key, pair, resolved.sourceKey);
       const basis = `${pair} at the ${monthLabel(resolved.sourceKey)} rate`;
       if (!estimated.has(basis)) estimated.set(basis, new Set());
       estimated.get(basis)!.add(key);
@@ -110,5 +128,11 @@ export async function createCurrencyConverter(requested?: string): Promise<Curre
       missing: [...missing],
       estimated: [...estimated].map(([basis, months]) => `${basis} for ${[...months].sort().map(monthLabel).join(', ')}`),
     }),
+    rateGaps: () => [...gaps]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, pairs]) => ({
+        key,
+        pairs: [...pairs].sort(([a], [b]) => a.localeCompare(b)).map(([pair, usedKey]) => ({ pair, usedKey })),
+      })),
   };
 }

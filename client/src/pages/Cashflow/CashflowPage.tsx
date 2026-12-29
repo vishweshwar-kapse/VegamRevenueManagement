@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Button, Card, Typography, Select, Table, Row, Col, Statistic, Empty, Tooltip, InputNumber, Popover, Space, message } from 'antd';
-import { CaretDownOutlined, CaretRightOutlined, LineChartOutlined, InfoCircleOutlined, SaveOutlined, EditOutlined, FlagFilled } from '@ant-design/icons';
+import { CaretDownOutlined, CaretRightOutlined, LineChartOutlined, InfoCircleOutlined, EditOutlined, FlagFilled } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import QueryError from '@/components/QueryError';
 import { forecastsApi } from '@/api/forecasts';
 import { currencyRatesApi, CurrencyRateGrid, RateRow } from '@/api/currencyRates';
 import { expensesApi, OpeningBalance } from '@/api/expenses';
@@ -254,16 +255,32 @@ function buildMatrix(
                 && milestone.stage === 'invoiced'
                 && Number(milestone.receivedAmount || 0) > 0;
               if (!includeProjected && !includeRecognized && !includeRealized) continue;
-              if (realizationMonthKey(milestone.realizationDate) !== month.key) continue;
+              // Money already received sits in the month it came in (each receipt on its
+              // own date); everything else in its expected realization month (never the
+              // recognition month).
+              const receivedThisMonth = includeRealized
+                ? (milestone.receipts?.length
+                  ? milestone.receipts
+                  : [{ amount: Number(milestone.receivedAmount || 0), date: milestone.receivedDate }])
+                  .filter((receipt) => realizationMonthKey(receipt.date || milestone.realizationDate) === month.key)
+                  .reduce((sum, receipt) => sum + Number(receipt.amount || 0), 0)
+                : 0;
+              if (includeRealized ? receivedThisMonth <= 0 : realizationMonthKey(milestone.realizationDate) !== month.key) continue;
 
               const resolved = resolveRate(month.key, forecast.currency, targetCurrency);
               if (resolved === null) {
                 addUnique(monthCell.missing, `${pair} (${month.label})`);
                 continue;
               }
+              // Each amount sits in one row only: an invoiced milestone's received part is
+              // Realized, and only the part still to be received stays in Accounts Receivable.
+              const received = Number(milestone.receivedAmount || 0);
               const cashflowAmount = includeRealized
-                ? Number(milestone.receivedAmount || 0)
-                : Number(milestone.amount || 0);
+                ? receivedThisMonth
+                : row.key === 'receivables'
+                  ? Math.max(Number(milestone.amount || 0) - received, 0)
+                  : Number(milestone.amount || 0);
+              if (cashflowAmount <= 0) continue;
               monthCell.value += cashflowAmount * resolved.rate;
               if (resolved.sourceKey !== month.key) {
                 const basis = `${pair} at the ${monthKeyLabel(resolved.sourceKey)} rate`;
@@ -303,7 +320,8 @@ function buildMatrix(
     return { key: row.key, section: row.label, monthCells, cells, rowTotal };
   });
 
-  // Net movement per month: every row added, expenses subtracted.
+  // Net movement per month: every row added, expenses subtracted. The rows never
+  // overlap (see above), so nothing is counted twice.
   const netMonthCells: Record<string, Cell> = {};
   for (const month of monthColumns) {
     netMonthCells[month.key] = emptyCell();
@@ -495,13 +513,14 @@ function OpeningBalanceCell({ cell, entered, previousClosing, month, currency, o
         if (next) setDraft(Math.round(cell.value * 100) / 100);
       }}
     >
-      <span style={{ cursor: 'pointer', whiteSpace: 'nowrap' }}>
+      {/* A real button so the opening balance can be edited from the keyboard too. */}
+      <Button type="link" size="small" aria-label="Edit the opening balance" style={{ padding: 0, height: 'auto', whiteSpace: 'nowrap', color: 'inherit' }}>
         <Amount cell={cell} color={entered ? OVERRIDE_COLOR : undefined} />
         {entered && <EnteredMarker previousClosing={previousClosing} />}
         <Tooltip title="Edit the opening balance">
           <EditOutlined style={{ marginLeft: 6, fontSize: '0.75em', color: '#8c8c8c' }} />
         </Tooltip>
-      </span>
+      </Button>
     </Popover>
   );
 }
@@ -510,16 +529,11 @@ export default function CashflowPage() {
   const [fy, setFy] = useState(FY_OPTIONS[1]);
   const [selectedCurrency, setSelectedCurrency] = useState<string>();
   const [expandedQuarters, setExpandedQuarters] = useState<Record<string, boolean>>({});
-  // Month and year are cleared (null) after a save, until the user picks again.
-  const [expenseMonth, setExpenseMonth] = useState<number | null>(new Date().getMonth() + 1);
-  const [expenseYear, setExpenseYear] = useState<number | null>(new Date().getFullYear());
-  const [expenseCurrency, setExpenseCurrency] = useState('USD');
-  const [expenseAmount, setExpenseAmount] = useState<number | null>(null);
   const queryClient = useQueryClient();
   const fyStartYear = Number.parseInt(fy.replace('FY', '').split('-')[0], 10);
   const calendarStartYear = fyStartYear < 50 ? 2000 + fyStartYear : 1900 + fyStartYear;
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['forecasts', 'cashflow', fy],
     queryFn: async () => {
       const response = await forecastsApi.list({ fy, cashflow: true, limit: 500 });
@@ -599,44 +613,6 @@ export default function CashflowPage() {
   const currency = selectedCurrency && currencyOptions.includes(selectedCurrency)
     ? selectedCurrency
     : currencyOptions[0];
-  const selectedExpense = expenseRows.find(
-    (expense) => expense.month === expenseMonth && expense.year === expenseYear,
-  );
-
-  useEffect(() => {
-    if (expenseYear !== null && expenseYear !== calendarStartYear && expenseYear !== calendarStartYear + 1) {
-      setExpenseYear(calendarStartYear);
-    }
-  }, [calendarStartYear, expenseYear]);
-
-  useEffect(() => {
-    setExpenseCurrency(
-      selectedExpense?.currency
-        || (currencyOptions.includes(currency || '') ? currency || 'USD' : currencyOptions[0] || 'USD'),
-    );
-    setExpenseAmount(selectedExpense ? selectedExpense.totalAmount : null);
-  }, [expenseMonth, expenseYear, selectedExpense, currencyOptions, currency]);
-
-  const saveExpenseMutation = useMutation({
-    mutationFn: () => expensesApi.saveMonthly({
-      month: expenseMonth!,
-      year: expenseYear!,
-      currency: expenseCurrency,
-      amount: Number(expenseAmount || 0),
-    }),
-    onSuccess: () => {
-      message.success('Monthly expenses saved');
-      queryClient.invalidateQueries({ queryKey: ['expenses'] });
-      // Clear the entry for the next one; the currency resets via the effect above.
-      setExpenseMonth(null);
-      setExpenseYear(null);
-      setExpenseAmount(null);
-    },
-    onError: (error: any) => {
-      message.error(error?.response?.data?.message || 'Failed to save monthly expenses');
-    },
-  });
-
   const {
     quarterColumns, rowData, openingRow, closingRow,
     enteredMonths, enteredQuarters, previousClosingByMonth,
@@ -656,18 +632,18 @@ export default function CashflowPage() {
       title: 'Section',
       dataIndex: 'section',
       key: 'section',
-      width: 180,
+      width: 205,
       fixed: 'left' as const,
       render: (value: string, record: MatrixRow) => {
         const lines = ROWS.find((row) => row.key === record.key)?.lines;
         if (!lines) return <Text strong>{value}</Text>;
         return (
           <div style={{ lineHeight: 1.3 }}>
-            {lines.map((line, index) => (
-              <Text key={line} strong={index === 0} type={index === 0 ? undefined : 'secondary'} style={{ display: 'block' }}>
-                {line}
-              </Text>
-            ))}
+            <Text strong style={{ display: 'block' }}>{lines[0]}</Text>
+            {/* The detail on one smaller line, e.g. "Order Booked (PO)". */}
+            <Text type="secondary" style={{ display: 'block', fontSize: 11, whiteSpace: 'nowrap' }}>
+              {lines[1]}{lines[2] ? ` (${lines[2]})` : ''}
+            </Text>
           </div>
         );
       },
@@ -787,82 +763,26 @@ export default function CashflowPage() {
             />
           </Col>
           <Col span={24} md={12}>
-            <Text type="secondary">
-              Milestone view: Forecast and SoW milestones are projected; milestones with a PO but no invoice are
-              Recognized - Order Booked (PO); invoiced milestones are Recognized - Accounts Receivable (Invoiced).
-              Received invoice amounts appear in the Realized row.
-              Each amount is shown in its realization month. Amounts are converted using that month's currency rate;
-              months without a rate use the latest available one and are marked with
-              {' '}<InfoCircleOutlined />.
-            </Text>
-          </Col>
-        </Row>
-      </Card>
-
-      <Card title="Monthly Aggregate Expenses" style={{ marginBottom: 16 }}>
-        <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-          Enter or update the total expenses for a month. The amount is converted to the display currency and deducted from the cashflow total.
-        </Text>
-        <Row gutter={[16, 12]} align="bottom">
-          <Col xs={24} sm={12} md={5}>
-            <Text strong>Month</Text>
-            <Select
-              value={expenseMonth ?? undefined}
-              placeholder="Select month"
-              style={{ width: '100%', display: 'block', marginTop: 8 }}
-              options={Array.from({ length: 12 }, (_, index) => ({
-                value: index + 1,
-                label: new Date(2024, index, 1).toLocaleString('en-US', { month: 'long' }),
-              }))}
-              onChange={setExpenseMonth}
-            />
-          </Col>
-          <Col xs={24} sm={12} md={4}>
-            <Text strong>Year</Text>
-            <Select
-              value={expenseYear ?? undefined}
-              placeholder="Select year"
-              style={{ width: '100%', display: 'block', marginTop: 8 }}
-              options={[calendarStartYear, calendarStartYear + 1].map((year) => ({
-                value: year,
-                label: String(year),
-              }))}
-              onChange={setExpenseYear}
-            />
-          </Col>
-          <Col xs={24} sm={12} md={5}>
-            <Text strong>Currency</Text>
-            <Select
-              value={expenseCurrency}
-              style={{ width: '100%', display: 'block', marginTop: 8 }}
-              disabled={currencyOptions.length === 0}
-              options={currencyOptions.map((option) => ({ value: option, label: option }))}
-              onChange={setExpenseCurrency}
-            />
-          </Col>
-          <Col xs={24} sm={12} md={6}>
-            <Text strong>Expenses</Text>
-            <InputNumber
-              min={0}
-              precision={2}
-              value={expenseAmount ?? undefined}
-              placeholder="Enter monthly expenses"
-              style={{ width: '100%', display: 'block', marginTop: 8 }}
-              addonBefore={expenseCurrency}
-              onChange={setExpenseAmount}
-            />
-          </Col>
-          <Col xs={24} md={4}>
-            <Button
-              type="primary"
-              icon={<SaveOutlined />}
-              loading={saveExpenseMutation.isPending}
-              disabled={!currencyOptions.includes(expenseCurrency) || expenseAmount === null || expenseMonth === null || expenseYear === null}
-              style={{ width: '100%' }}
-              onClick={() => saveExpenseMutation.mutate()}
+            <Tooltip
+              placement="bottomLeft"
+              overlayStyle={{ maxWidth: 460 }}
+              title={(
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  <li>Forecast and SoW milestones are Projected.</li>
+                  <li>Milestones with a PO but no invoice are Recognized - Order Booked (PO).</li>
+                  <li>The part of an invoiced milestone not yet received is Recognized - Accounts Receivable (Invoiced).</li>
+                  <li>Received invoice amounts appear in the Realized row only, each receipt in the month of its received date, so no amount is counted twice.</li>
+                  <li>Closing balance = opening balance + all rows − expenses.</li>
+                  <li>Other amounts are shown in their expected realization month.</li>
+                  <li>Amounts are converted using that month's currency rate.</li>
+                  <li>Months without a rate use the latest available one and are marked with <InfoCircleOutlined />.</li>
+                </ul>
+              )}
             >
-              Save Expenses
-            </Button>
+              <Text type="secondary" style={{ cursor: 'help' }}>
+                <InfoCircleOutlined /> How amounts are shown
+              </Text>
+            </Tooltip>
           </Col>
         </Row>
       </Card>
@@ -884,6 +804,7 @@ export default function CashflowPage() {
         ))}
       </Row>
 
+      {isError && <QueryError what="the cashflow" onRetry={() => refetch()} />}
       <Card>
         {isLoading || ratesLoading || expensesLoading || openingLoading ? (
           <Text>Loading cashflow view…</Text>
@@ -897,7 +818,7 @@ export default function CashflowPage() {
             size="small"
             bordered
             scroll={{
-              x: 180 + quarterColumns.reduce(
+              x: 205 + quarterColumns.reduce(
                 (width, quarter) => width + (expandedQuarters[quarter.key] ? 550 : 190),
                 0,
               ),

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Card, Table, Button, Tag, Space, Typography, Select, Input, Statistic,
   Row, Col, Popconfirm, Tooltip, message, Grid, Empty, Modal,
@@ -7,21 +8,25 @@ import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import QueryError from '@/components/QueryError';
+import InvoiceStatusTag from './InvoiceStatusTag';
 import dayjs from 'dayjs';
 import { invoicesApi } from '@/api/invoices';
 import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
 import { posApi } from '@/api/pos';
-import { Invoice, InvoiceStatus, Customer, CustomerPlant, PO } from '@/types';
+import { sowsApi } from '@/api/sows';
+import { Invoice, InvoiceStatus, Customer, CustomerPlant, PO, SOW } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
-import { INVOICE_STATUS_COLORS, INVOICE_STATUS_LABELS, COLORS, FONT_SIZE } from '@/constants/theme';
+import { COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import { saveBlob, today, FailedRow } from '@/utils/excelBulk';
 import {
   InvoiceRefData, generateTemplate, parseAndValidate, buildInvoiceErrorWorkbook,
-  exportInvoices, payloadToFailedRow,
+  exportInvoices,
 } from '@/utils/invoiceBulk';
+import { rejectedRows, fetchAllPages } from '@/utils/bulkRules';
 import InvoiceFormDrawer from './InvoiceFormDrawer';
 import { CurrencyAmounts, CurrencyTotal, sumByCurrency } from '@/components/CurrencyTotals/CurrencyTotals';
 
@@ -52,12 +57,26 @@ export default function InvoicePage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
-  const [statusFilter, setStatusFilter] = useState<InvoiceStatus | undefined>(undefined);
+  // Links such as /invoices?status=draft open with that status filter.
+  const [searchParams] = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState<InvoiceStatus | undefined>(
+    () => {
+      const requested = searchParams.get('status');
+      return requested && ['draft', 'issued', 'partial', 'paid', 'cancelled', 'overdue'].includes(requested)
+        ? requested as InvoiceStatus
+        : undefined;
+    },
+  );
+  // /invoices?due=14 lists issued invoices due for payment in the next 14 days.
+  const [dueWithinDays, setDueWithinDays] = useState<number | undefined>(() => {
+    const days = Number(searchParams.get('due'));
+    return Number.isInteger(days) && days >= 1 && days <= 90 ? days : undefined;
+  });
   const [search, setSearch] = useState('');
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['invoices', statusFilter],
-    queryFn: () => invoicesApi.list({ status: statusFilter, limit: 200 }),
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['invoices', statusFilter, dueWithinDays],
+    queryFn: () => invoicesApi.list(dueWithinDays ? { dueWithinDays, limit: 200 } : { status: statusFilter, limit: 200 }),
     enabled: isForecastUser,
   });
 
@@ -82,7 +101,7 @@ export default function InvoicePage() {
 
   const removeMutation = useMutation({
     mutationFn: (id: string) => invoicesApi.deactivate(id),
-    onSuccess: () => { message.success('Invoice removed'); invalidate(); },
+    onSuccess: () => { message.success('Invoice deleted'); invalidate(); },
     onError: (e: any) => message.error(e?.response?.data?.message || 'Failed to remove invoice'),
   });
 
@@ -92,14 +111,15 @@ export default function InvoicePage() {
   // ── Bulk upload ────────────────────────────────────────────────────────────
   // Reference data restricted to what THIS user can access (admins see all).
   const loadRefData = async (): Promise<InvoiceRefData> => {
-    const [cRes, pRes, poRes] = await Promise.all([
+    const [cRes, pRes, allPos, allSows, allInvoices] = await Promise.all([
       customersApi.list({ isActive: true, limit: 500 }),
       customerPlantsApi.listAll(),
-      posApi.list({ limit: 500 }),
+      fetchAllPages<PO>((page, limit) => posApi.list({ page, limit })),
+      fetchAllPages<SOW>((page, limit) => sowsApi.list({ page, limit })),
+      fetchAllPages<Invoice>((page, limit) => invoicesApi.list({ page, limit })),
     ]);
     const allCustomers: Customer[] = (cRes.data as any)?.data || [];
     const allPlants: CustomerPlant[] = (pRes.data as any)?.data || [];
-    const allPos: PO[] = (poRes.data as any)?.data || [];
 
     const isAdmin = currentUser?.role === 'finance_admin';
     const idOf = (x: unknown) => (typeof x === 'string' ? x : (x as { _id: string })?._id);
@@ -110,6 +130,8 @@ export default function InvoicePage() {
       customers: isAdmin ? allCustomers : allCustomers.filter((c) => aCust.includes(c._id)),
       plants: isAdmin ? allPlants : allPlants.filter((p) => aSite.includes(p._id)),
       pos: isAdmin ? allPos : allPos.filter((po) => aCust.includes(String(idOf(po.customerId)))),
+      sows: allSows,
+      invoices: allInvoices,
     };
   };
 
@@ -125,7 +147,7 @@ export default function InvoicePage() {
   const handleUpload = async (file: File) => {
     try {
       const ref = await loadRefData();
-      const { valid, failed, totalDataRows } = await parseAndValidate(file, ref);
+      const { valid, failed, totalDataRows, totalRecords } = await parseAndValidate(file, ref);
       if (totalDataRows === 0) {
         message.warning('The uploaded file has no data rows.');
         return;
@@ -139,7 +161,7 @@ export default function InvoicePage() {
           uploaded += 1;
         } catch (err: any) {
           const msg = err?.response?.data?.message || err?.response?.data?.errors?.[0]?.msg || 'Server rejected this record';
-          serverFailed.push(payloadToFailedRow(item.payload, ref, msg));
+          serverFailed.push(...rejectedRows(item.rows, msg));
         }
       }
 
@@ -150,7 +172,7 @@ export default function InvoicePage() {
         saveBlob(await buildInvoiceErrorWorkbook(ref, allFailed), `invoice-upload-errors-${today()}.xlsx`);
         Modal.warning({
           title: 'Some records could not be uploaded',
-          content: `${uploaded} of ${totalDataRows} record(s) uploaded as drafts. ${allFailed.length} failed validation — a file with only the failed rows has been downloaded, with the reason commented on each flagged cell.`,
+          content: `${uploaded} of ${totalRecords} record(s) uploaded as drafts. ${allFailed.length} row(s) could not be uploaded — a file with only those rows has been downloaded, with the reason commented on each flagged cell.`,
         });
       } else {
         Modal.success({
@@ -220,19 +242,31 @@ export default function InvoicePage() {
         const poNumbers = unique((r.lineItems || []).map((line) =>
           line.poNumber || (typeof line.poId === 'string' ? '' : line.poId.poNumber)));
         const sows = billedMilestones(r).map((item) => item.sow);
-        const links: [string, string[], string | undefined][] = [
-          ['PO', poNumbers, undefined],
-          ['SoW', unique(sows.map((sow) => sow?.sowId)), undefined],
+        // ID → title, for the hover text on SoW and forecast tags (a PO has no title).
+        const titles = new Map<string, string | undefined>();
+        for (const sow of sows) {
+          if (!sow?.sowId) continue;
+          titles.set(sow.sowId, sow.title);
+          const forecast = sow.forecastId;
+          if (forecast && typeof forecast !== 'string' && forecast.forecastId) titles.set(forecast.forecastId, forecast.title);
+        }
+        const links: [string, string[], string | undefined, boolean][] = [
+          ['PO', poNumbers, undefined, false],
+          ['SoW', unique(sows.map((sow) => sow?.sowId)), undefined, true],
           ['Forecast', unique(sows.map((sow) =>
-            sow?.forecastId && typeof sow.forecastId !== 'string' ? sow.forecastId.forecastId : undefined)), 'blue'],
+            sow?.forecastId && typeof sow.forecastId !== 'string' ? sow.forecastId.forecastId : undefined)), 'blue', true],
         ];
         return (
           <Space direction="vertical" size={2}>
-            {links.map(([label, values, color]) => (
+            {links.map(([label, values, color, hasTitle]) => (
               <Space key={label} wrap size={[4, 4]}>
                 <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{label}</Text>
                 {values.length
-                  ? values.map((value) => <Tag key={value} color={color}>{value}</Tag>)
+                  ? values.map((value) => hasTitle ? (
+                    <Tooltip key={value} title={titles.get(value) || 'No title'}>
+                      <Tag color={color} style={{ cursor: 'default' }}>{value}</Tag>
+                    </Tooltip>
+                  ) : <Tag key={value} color={color}>{value}</Tag>)
                   : <Text type="secondary">—</Text>}
               </Space>
             ))}
@@ -298,10 +332,8 @@ export default function InvoicePage() {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 120,
-      render: (s: InvoiceStatus) => (
-        <Tag color={INVOICE_STATUS_COLORS[s]}>{INVOICE_STATUS_LABELS[s]}</Tag>
-      ),
+      width: 130,
+      render: (_: InvoiceStatus, r: Invoice) => <InvoiceStatusTag invoice={r} />,
     },
     {
       title: '',
@@ -314,17 +346,20 @@ export default function InvoicePage() {
             <Tooltip title="Edit">
               <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
             </Tooltip>
-            <Tooltip title={removable ? 'Remove' : 'Only draft or cancelled invoices can be removed. Cancel it from its drawer first.'}>
+            <Tooltip title={removable ? 'Delete' : 'Only draft or cancelled invoices can be deleted. Cancel it from its drawer first.'}>
+              {/* The span lets the tooltip show while the button is disabled. */}
+              <span>
               <Popconfirm
-                title="Remove this invoice?"
+                title="Delete this invoice?"
                 description="This action cannot be undone."
                 disabled={!removable}
                 onConfirm={() => removeMutation.mutate(r._id)}
-                okText="Remove"
+                okText="Delete"
                 okButtonProps={{ danger: true }}
               >
                 <Button size="small" danger disabled={!removable} icon={<DeleteOutlined />} />
               </Popconfirm>
+              </span>
             </Tooltip>
           </Space>
         );
@@ -350,7 +385,7 @@ export default function InvoicePage() {
           </Text>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          {!isMobile && 'New Invoice'}
+          {isMobile ? 'New' : 'New Invoice'}
         </Button>
       </div>
 
@@ -361,7 +396,7 @@ export default function InvoicePage() {
           { label: 'Outstanding',     value: outstanding as number | CurrencyTotal[], color: COLORS.purple },
           { label: 'Drafts',          value: drafts,      color: COLORS.success },
         ].map((item) => (
-          <Col xs={8} key={item.label}>
+          <Col xs={24} sm={8} key={item.label}>
             <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
               {Array.isArray(item.value) ? (
                 <>
@@ -388,7 +423,7 @@ export default function InvoicePage() {
             placeholder="All statuses"
             allowClear
             style={{ width: 160 }}
-            onChange={setStatusFilter}
+            onChange={(value) => { setStatusFilter(value); setDueWithinDays(undefined); }}
             options={[
               { value: 'draft',     label: 'Draft' },
               { value: 'issued',    label: 'Issued' },
@@ -398,6 +433,11 @@ export default function InvoicePage() {
               { value: 'cancelled', label: 'Cancelled' },
             ]}
           />
+          {dueWithinDays && (
+            <Tag closable color="blue" onClose={() => setDueWithinDays(undefined)} style={{ marginInlineEnd: 0, padding: '4px 8px' }}>
+              Due for payment in the next {dueWithinDays} days
+            </Tag>
+          )}
           <Input
             prefix={<SearchOutlined />}
             placeholder="Search invoice # or customer…"
@@ -419,6 +459,7 @@ export default function InvoicePage() {
       />
 
       {/* Table */}
+      {isError && <QueryError what="invoices" onRetry={() => refetch()} />}
       <Card size="small" styles={{ body: { padding: 0 } }}>
         <Table
           dataSource={invoices}
@@ -428,7 +469,9 @@ export default function InvoicePage() {
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} invoices` }}
           size="small"
           scroll={{ x: 1410 }}
-          locale={{ emptyText: 'No invoices found. Raise your first invoice.' }}
+          locale={{ emptyText: search || statusFilter || dueWithinDays
+            ? 'No invoices match the filters.'
+            : 'No invoices yet. Press New Invoice to add one.' }}
         />
       </Card>
 

@@ -4,7 +4,7 @@ import {
   InputNumber, Table, Space, message, Alert, Grid, Upload, DatePicker, Popconfirm, Tooltip, Radio, Modal,
 } from 'antd';
 import {
-  PlusOutlined, DeleteOutlined, UploadOutlined,
+  PlusOutlined, DeleteOutlined, UploadOutlined, EditOutlined,
 } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -17,7 +17,7 @@ import {
   ForecastMilestoneBreakdown, ForecastMilestoneBreakdownItem, ForecastMilestoneStage,
 } from '@/types';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
-import { realizationAfterRecognitionChange } from '@/utils/creditPeriod';
+import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE, SOW_STATUS_OPTIONS } from '@/constants/theme';
@@ -185,6 +185,7 @@ function MilestoneCard({
         </Text>
         <DatePicker
           value={row.realizationDate}
+          disabledDate={disableBeforeRecognition(row.recognitionMonth, 'day')}
           format="DD MMM YYYY"
           style={{ width: '100%' }}
           onChange={(date) => update(index, 'realizationDate', date)}
@@ -566,13 +567,13 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
       return resp;
     },
     onSuccess: () => {
-      message.success(isEdit ? 'SOW updated' : 'SOW created');
+      message.success(isEdit ? 'SoW updated' : 'SoW created');
       void refreshLinkedBreakdown();
       onSuccess();
     },
     onError: (err: any) => {
       const data = err?.response?.data;
-      message.error(data?.message || data?.errors?.[0]?.msg || 'Failed to save SOW');
+      message.error(data?.message || data?.errors?.[0]?.msg || 'Failed to save SoW');
     },
   });
 
@@ -991,6 +992,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
           <DatePicker
             picker="month"
             value={editingBreakdown.realizationMonth}
+            disabledDate={disableBeforeRecognition(editingBreakdown.recognitionMonth, 'month')}
             format="MMM YYYY"
             onChange={(month) => setEditingBreakdown({ ...editingBreakdown, realizationMonth: month })}
           />
@@ -1070,13 +1072,14 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         }
         return (
           <Space size={4}>
-            <Button
-              size="small"
-              disabled={!!editingBreakdown || !!savingBreakdownKey}
-              onClick={() => beginBreakdownEdit(row)}
-            >
-              {row.stage === 'invoiced' ? 'Edit dates' : 'Edit'}
-            </Button>
+            <Tooltip title={row.stage === 'invoiced' ? 'Edit dates' : 'Edit'}>
+              <Button
+                size="small"
+                icon={<EditOutlined />}
+                disabled={!!editingBreakdown || !!savingBreakdownKey}
+                onClick={() => beginBreakdownEdit(row)}
+              />
+            </Tooltip>
             <Tooltip title={deleteBlockedReason}>
               <span>
                 <Popconfirm
@@ -1183,6 +1186,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
       render: (_: string, _row: MilestoneRow, index: number) => (
         <DatePicker
           value={milestones[index].realizationDate}
+          disabledDate={disableBeforeRecognition(milestones[index].recognitionMonth, 'day')}
           size="small"
           format="DD MMM YYYY"
           style={{ width: '100%' }}
@@ -1225,11 +1229,11 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
 
   return (
     <Drawer
-      title={isEdit ? `Edit SOW: ${sow?.sowId}` : 'New Statement of Work'}
+      title={isEdit ? `Edit SoW: ${sow?.sowId}` : 'New SoW'}
       open={open}
       onClose={onClose}
       maskClosable={false}
-      width={isMobile ? '100%' : 900}
+      width={isMobile ? '100%' : isEdit ? '92vw' : 900}
       destroyOnHidden
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1239,7 +1243,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
           <Space>
             <Button onClick={onClose}>Cancel</Button>
             <Button type="primary" loading={mutation.isPending} onClick={() => form.submit()}>
-              {isEdit ? 'Save Changes' : 'Create SOW'}
+              {isEdit ? 'Save Changes' : 'Create SoW'}
             </Button>
           </Space>
         </div>
@@ -1247,67 +1251,65 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
     >
       <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional">
 
-        {/* ── Selling Entity ──────────────────────────────────────────── */}
-        <SectionLabel>Selling Entity</SectionLabel>
+        <SectionLabel>Entity, Customer & Site</SectionLabel>
+        {/* Side by side on wide screens to keep this section short. */}
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr 1fr', columnGap: 12 }}>
+          <Form.Item
+            name="entityId"
+            label="Business Entity"
+            rules={[{ required: true, message: 'Select the entity raising this SoW' }]}
+          >
+            <Select
+              placeholder={entities.length === 0 ? 'No entities configured — add one in Administration' : 'Select entity'}
+              disabled={entities.length === 0}
+              options={entities.map((e) => ({
+                value: e._id,
+                label: (
+                  <span>
+                    {e.name}
+                    <span style={{ color: COLORS.textSecondary, fontSize: FONT_SIZE.xs, marginLeft: 6 }}>({e.entityCode})</span>
+                  </span>
+                ),
+              }))}
+            />
+          </Form.Item>
 
-        <Form.Item
-          name="entityId"
-          label="Business Entity"
-          rules={[{ required: true, message: 'Select the entity raising this SOW' }]}
-          extra="The legal entity in your organisation providing the service"
-        >
-          <Select
-            placeholder={entities.length === 0 ? 'No entities configured — add one in Administration' : 'Select entity'}
-            disabled={entities.length === 0}
-            options={entities.map((e) => ({
-              value: e._id,
-              label: (
-                <span>
-                  {e.name}
-                  <span style={{ color: COLORS.textSecondary, fontSize: FONT_SIZE.xs, marginLeft: 6 }}>({e.entityCode})</span>
-                </span>
-              ),
-            }))}
-          />
-        </Form.Item>
 
-        {/* ── Customer & Site ─────────────────────────────────────────── */}
-        <SectionLabel>Customer & Site</SectionLabel>
+          <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Select a customer' }]}>
+            <Select
+              showSearch
+              placeholder="Select customer"
+              disabled={isEdit}
+              options={customers.map((c) => ({ value: c._id, label: c.displayName || c.name }))}
+              filterOption={(input, option) =>
+                String(option?.label).toLowerCase().includes(input.toLowerCase())
+              }
+              onChange={(id) => {
+                setSelectedCustomerId(id);
+                setSelectedPlantId('');
+                form.setFieldsValue({ plantId: undefined, forecastId: undefined });
+                clearForecastMilestones();
+              }}
+            />
+          </Form.Item>
 
-        <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Select a customer' }]}>
-          <Select
-            showSearch
-            placeholder="Select customer"
-            disabled={isEdit}
-            options={customers.map((c) => ({ value: c._id, label: c.displayName || c.name }))}
-            filterOption={(input, option) =>
-              String(option?.label).toLowerCase().includes(input.toLowerCase())
-            }
-            onChange={(id) => {
-              setSelectedCustomerId(id);
-              setSelectedPlantId('');
-              form.setFieldsValue({ plantId: undefined, forecastId: undefined });
-              clearForecastMilestones();
-            }}
-          />
-        </Form.Item>
-
-        <Form.Item name="plantId" label="Site" rules={[{ required: true, message: 'Select a site' }]}>
-          <Select
-            showSearch
-            placeholder="Select site"
-            disabled={isEdit || !selectedCustomerId}
-            options={plants.map((p) => ({ value: p._id, label: `${p.plantName} (${p.plantCode})` }))}
-            filterOption={(input, option) =>
-              String(option?.label).toLowerCase().includes(input.toLowerCase())
-            }
-            onChange={(id) => {
-              setSelectedPlantId(id);
-              form.setFieldValue('forecastId', undefined);
-              clearForecastMilestones();
-            }}
-          />
-        </Form.Item>
+          <Form.Item name="plantId" label="Site" rules={[{ required: true, message: 'Select a site' }]}>
+            <Select
+              showSearch
+              placeholder="Select site"
+              disabled={isEdit || !selectedCustomerId}
+              options={plants.map((p) => ({ value: p._id, label: `${p.plantName} (${p.plantCode})` }))}
+              filterOption={(input, option) =>
+                String(option?.label).toLowerCase().includes(input.toLowerCase())
+              }
+              onChange={(id) => {
+                setSelectedPlantId(id);
+                form.setFieldValue('forecastId', undefined);
+                clearForecastMilestones();
+              }}
+            />
+          </Form.Item>
+        </div>
 
         {selectedPlantId && (
           <Alert
@@ -1316,7 +1318,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
             style={{ marginBottom: 16, padding: '6px 12px' }}
             message={
               <Space wrap size={6} style={{ fontSize: FONT_SIZE.sm }}>
-                <Text style={{ fontSize: FONT_SIZE.sm }}>Currency for this SOW:</Text>
+                <Text style={{ fontSize: FONT_SIZE.sm }}>Currency for this SoW:</Text>
                 {isEdit ? (
                   <>
                     <Tag color="blue">{currency}</Tag>
@@ -1354,7 +1356,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         )}
 
         {/* ── SOW Details ─────────────────────────────────────────────── */}
-        <SectionLabel>SOW Details</SectionLabel>
+        <SectionLabel>SoW Details</SectionLabel>
 
         <Form.Item name="title" label="Title" rules={[{ required: true, message: 'Title is required' }]}>
           <Input placeholder="e.g. SFS Phase 2 Implementation & Support" maxLength={200} />
@@ -1371,8 +1373,8 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
           <Form.Item
             name="sowDate"
-            label="SOW Date"
-            rules={[{ required: true, message: 'Select the SOW date' }]}
+            label="SoW Date"
+            rules={[{ required: true, message: 'Select the SoW date' }]}
             style={{ flex: '1 1 200px', maxWidth: 240 }}
           >
             <DatePicker format="DD MMM YYYY" style={{ width: '100%' }} />
@@ -1550,7 +1552,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginBottom: 12 }}>
           {canShowLinkedBreakdown
             ? 'Payment milestones linked to this SoW. Changes to amounts and dates also update the Forecast and PO.'
-            : 'Add the revenue milestones for this SOW. Recognition month determines the FY.'}
+            : 'Add the revenue milestones for this SoW. Recognition month determines the FY.'}
           {' '}Amounts in <Tag>{currency}</Tag>
           Total: <strong>{currency} {milestoneTotal.toLocaleString()}</strong>
         </Text>
@@ -1628,6 +1630,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
                 <DatePicker
                   picker="month"
                   value={linkedMilestoneRealizationMonth}
+                  disabledDate={disableBeforeRecognition(linkedMilestoneRecognitionMonth, 'month')}
                   format="MMM YYYY"
                   style={{ width: '100%' }}
                   onChange={setLinkedMilestoneRealizationMonth}
@@ -1710,7 +1713,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         <Form.Item name="notes" label="Notes">
           <Input.TextArea
             rows={2}
-            placeholder="Any additional context for this SOW…"
+            placeholder="Any additional context for this SoW…"
             maxLength={500}
             showCount
           />

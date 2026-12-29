@@ -7,6 +7,7 @@ import { useMutation } from '@tanstack/react-query';
 import { customersApi, CreateCustomerPayload } from '@/api/customers';
 import { Customer } from '@/types';
 import { INDUSTRIES, COUNTRIES, CURRENCY_OPTIONS } from '@/constants/masterData';
+import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
@@ -18,6 +19,7 @@ interface Props {
 }
 
 export default function CustomerFormDrawer({ open, customer, onClose, onSuccess }: Props) {
+  const drawerWidth = useFormDrawerWidth();
   const [form] = Form.useForm<CreateCustomerPayload>();
   const isEdit = !!customer;
 
@@ -52,7 +54,7 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
         : customersApi.create(values),
     onSuccess: (res) => {
       const saved = res.data?.data as Customer;
-      message.success(isEdit ? 'Customer updated' : 'Customer created successfully');
+      message.success(isEdit ? 'Customer updated' : 'Customer created');
       onSuccess(saved);
     },
     onError: (err: any) => {
@@ -78,11 +80,11 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
 
   return (
     <Drawer
-      title={isEdit ? `Edit: ${customer?.name}` : 'New Customer'}
+      title={isEdit ? `Edit Customer: ${customer?.name}` : 'New Customer'}
       open={open}
       onClose={onClose}
       maskClosable={false}
-      width={520}
+      width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

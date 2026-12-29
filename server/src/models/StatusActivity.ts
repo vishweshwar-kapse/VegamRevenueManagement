@@ -1,6 +1,6 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
-export type StatusActivityEntityType = 'forecast' | 'sow' | 'po' | 'invoice';
+export type StatusActivityEntityType = 'forecast' | 'sow' | 'po' | 'invoice' | 'expenditure';
 
 export interface IStatusActivity extends Document {
   entityType: StatusActivityEntityType;
@@ -24,7 +24,7 @@ export interface IStatusActivity extends Document {
 const StatusActivitySchema = new Schema<IStatusActivity>({
   entityType: {
     type: String,
-    enum: ['forecast', 'sow', 'po', 'invoice'],
+    enum: ['forecast', 'sow', 'po', 'invoice', 'expenditure'],
     required: true,
     index: true,
   },

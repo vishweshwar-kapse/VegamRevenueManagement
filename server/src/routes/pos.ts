@@ -11,6 +11,7 @@ import { protect, authorize, AuthRequest } from '../middleware/auth';
 import { uploadPO } from '../middleware/upload';
 import { recomputeSignedState } from '../services/poCascade';
 import { recordStatusChange } from '../services/statusActivity';
+import { derivePOStatus } from '../services/invoiceCascade';
 import { currencyOfSOWs } from '../services/currencyRules';
 import { FY_PATTERN, fyDateRangeUTC } from '../utils/fiscalYear';
 
@@ -65,7 +66,7 @@ async function cancelledSOWError(
   if (ids.length === 0) return null;
   const cancelled = await SOW.find({ _id: { $in: ids }, status: 'cancelled' }).select('sowId').lean();
   if (cancelled.length === 0) return null;
-  return `A PO cannot be allocated to a cancelled SOW (${cancelled.map((s) => s.sowId).join(', ')})`;
+  return `A PO cannot be allocated to a cancelled SoW (${cancelled.map((s) => s.sowId).join(', ')})`;
 }
 
 async function validateMilestoneAllocations(
@@ -80,18 +81,18 @@ async function validateMilestoneAllocations(
     if (!allocation.milestoneAllocations) continue;
     const assignedAmount = allocation.milestoneAllocations.reduce((sum, item) => sum + item.amount, 0);
     if (Math.abs(assignedAmount - allocation.amount) > 0.01) {
-      return 'Milestone allocations must add up to the amount allocated to each SOW';
+      return 'Milestone allocations must add up to the amount allocated to each SoW';
     }
 
     const sow = await SOW.findById(allocation.sowId).select('milestones').lean();
-    if (!sow) return 'An allocated SOW was not found';
+    if (!sow) return 'An allocated SoW was not found';
     const validMilestones = new Map((sow.milestones || []).map((milestone: any) => [
       String(milestone._id),
       Number(milestone.amount),
     ]));
     for (const item of allocation.milestoneAllocations) {
       const id = String(item.sowMilestoneId);
-      if (!validMilestones.has(id)) return 'A milestone allocation does not belong to its selected SOW';
+      if (!validMilestones.has(id)) return 'A milestone allocation does not belong to its selected SoW';
       if (seenMilestoneIds.has(id)) return 'A PO milestone can only be allocated once';
       seenMilestoneIds.add(id);
       amountsByMilestone.set(id, (amountsByMilestone.get(id) || 0) + item.amount);
@@ -129,7 +130,7 @@ async function validateMilestoneAllocations(
   }
   for (const [milestoneId, amount] of amountsByMilestone) {
     if (amount > (amountLimitByMilestone.get(milestoneId) || 0) + 0.01) {
-      return 'PO allocations cannot exceed the SOW milestone amount';
+      return 'PO allocations cannot exceed the SoW milestone amount';
     }
   }
   if (excludePOId) {
@@ -170,7 +171,7 @@ const POPULATE_OPTIONS = [
   {
     path: 'linkedSOWIds',
     select: 'sowId title totalValue signedValue status forecastId',
-    populate: { path: 'forecastId', select: 'forecastId' },
+    populate: { path: 'forecastId', select: 'forecastId title' },
   },
 ];
 
@@ -249,8 +250,8 @@ router.post(
     body('plantId').optional().isMongoId(),
     body('poDate').isISO8601().withMessage('Valid PO date is required'),
     body('poValue').isFloat({ min: 0 }).withMessage('PO value must be ≥ 0'),
-    body('allocations').isArray({ min: 1 }).withMessage('Link the PO to at least one SOW'),
-    body('allocations.*.sowId').isMongoId().withMessage('Valid SOW ID required'),
+    body('allocations').isArray({ min: 1 }).withMessage('Link the PO to at least one SoW'),
+    body('allocations.*.sowId').isMongoId().withMessage('Valid SoW ID required'),
     body('allocations.*.amount').isFloat({ min: 0 }).withMessage('Allocation amount must be ≥ 0'),
     body('allocations.*.milestoneAllocations').optional().isArray(),
     body('allocations.*.milestoneAllocations.*.sowMilestoneId').optional().isMongoId(),
@@ -270,11 +271,11 @@ router.post(
 
       const parsedAllocations = parseAllocations(allocations);
       if (parsedAllocations.length === 0) {
-        res.status(400).json({ success: false, message: 'At least one SOW allocation with a positive amount is required' });
+        res.status(400).json({ success: false, message: 'At least one SoW allocation with a positive amount is required' });
         return;
       }
       if (new Set(parsedAllocations.map((allocation) => String(allocation.sowId))).size !== parsedAllocations.length) {
-        res.status(400).json({ success: false, message: 'A PO can only have one allocation row per SOW' });
+        res.status(400).json({ success: false, message: 'A PO can only have one allocation row per SoW' });
         return;
       }
       const cancelledError = await cancelledSOWError(parsedAllocations.map((a) => a.sowId));
@@ -398,7 +399,7 @@ router.put(
       if (allocations !== undefined) {
         const parsedAllocations = parseAllocations(allocations);
         if (new Set(parsedAllocations.map((allocation) => String(allocation.sowId))).size !== parsedAllocations.length) {
-          res.status(400).json({ success: false, message: 'A PO can only have one allocation row per SOW' });
+          res.status(400).json({ success: false, message: 'A PO can only have one allocation row per SoW' });
           return;
         }
         const milestoneAllocationError = await validateMilestoneAllocations(parsedAllocations, po._id);
@@ -431,6 +432,9 @@ router.put(
         po.linkedSOWIds = parsedAllocations.map((a) => a.sowId);
         allSOWIds = [...previousSOWIds, ...parsedAllocations.map((a) => a.sowId)];
       }
+
+      // Only Cancelled is chosen by hand; otherwise the status follows the invoiced milestones.
+      if (po.status !== 'cancelled') po.status = await derivePOStatus(po);
 
       // A live PO may not cover a cancelled SOW: new allocations, or reopening a cancelled PO.
       if (po.status !== 'cancelled') {

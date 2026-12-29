@@ -3,6 +3,7 @@ import Forecast from '../models/Forecast';
 import SOW from '../models/SOW';
 import PO from '../models/PO';
 import Invoice from '../models/Invoice';
+import { receiptsOf, StoredReceipt } from './receipts';
 
 export type ForecastMilestoneStage = 'forecast_only' | 'sow_only' | 'po_only' | 'invoiced';
 
@@ -23,6 +24,8 @@ export interface ForecastMilestoneBreakdownItem {
   realizationDate?: Date;
   amount: number;
   receivedAmount?: number;
+  receivedDate?: Date;     // latest receipt's date (invoice stage)
+  receipts?: StoredReceipt[]; // each amount received, with its date (invoice stage)
 }
 
 export interface UnallocatedMilestoneValue {
@@ -108,6 +111,8 @@ function computeBreakdown(
     invoice: typeof invoices[number];
     amount: number;
     receivedAmount: number;
+    receivedDate?: Date;
+    receipts: StoredReceipt[];
   }[]>();
   const poIdsWithUnassignedInvoices = new Set<string>();
   for (const invoice of invoices) {
@@ -134,7 +139,13 @@ function computeBreakdown(
           ? Number(item.amount || 0) * Math.min(lineReceived, lineAmount) / lineAmount
           : 0;
         const receivedAmount = item.receivedAmount ?? proRataReceived;
-        records.push({ invoice, amount: Number(item.amount), receivedAmount });
+        records.push({
+          invoice,
+          amount: Number(item.amount),
+          receivedAmount,
+          receivedDate: item.receivedDate,
+          receipts: receiptsOf(item),
+        });
         invoiceAllocationsByPoMilestone.set(key, records);
       }
     }
@@ -259,7 +270,7 @@ function computeBreakdown(
 
       const validPOBreakdown: {
         poAllocation: typeof poAllocations[number];
-        invoiceAllocations: { invoice: typeof invoices[number]; amount: number; receivedAmount: number }[];
+        invoiceAllocations: { invoice: typeof invoices[number]; amount: number; receivedAmount: number; receivedDate?: Date; receipts: StoredReceipt[] }[];
         invoicedTotal: number;
       }[] = [];
       for (const poAllocation of poAllocations) {
@@ -318,6 +329,8 @@ function computeBreakdown(
             realizationDate: milestone.realizationDate,
             amount: invoiceAllocation.amount,
             receivedAmount: invoiceAllocation.receivedAmount,
+            receivedDate: invoiceAllocation.receivedDate,
+            receipts: invoiceAllocation.receipts,
           });
         }
       }

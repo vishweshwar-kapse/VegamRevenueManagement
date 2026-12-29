@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { entitiesApi, CreateEntityPayload } from '@/api/entities';
 import { Entity } from '@/types';
 import { COUNTRIES, CURRENCY_OPTIONS } from '@/constants/masterData';
+import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
@@ -29,6 +30,7 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 }
 
 export default function EntityFormDrawer({ open, entity, onClose, onSuccess }: Props) {
+  const drawerWidth = useFormDrawerWidth();
   const qc = useQueryClient();
   const isEdit = !!entity;
   const [form] = Form.useForm<CreateEntityPayload>();
@@ -79,11 +81,11 @@ export default function EntityFormDrawer({ open, entity, onClose, onSuccess }: P
 
   return (
     <Drawer
-      title={isEdit ? `Edit: ${entity?.name}` : 'Add Business Entity'}
+      title={isEdit ? `Edit Entity: ${entity?.name}` : 'New Entity'}
       open={open}
       onClose={onClose}
       maskClosable={false}
-      width={600}
+      width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

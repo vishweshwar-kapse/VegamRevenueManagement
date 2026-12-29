@@ -16,6 +16,7 @@ const POPage = lazy(() => import('@/pages/PO/POPage'));
 const InvoicePage = lazy(() => import('@/pages/Invoice/InvoicePage'));
 const PaymentPage = lazy(() => import('@/pages/Payment/PaymentPage'));
 const CashflowPage = lazy(() => import('@/pages/Cashflow/CashflowPage'));
+const ExpenditurePage = lazy(() => import('@/pages/Expenditure/ExpenditurePage'));
 const RepositoryPage = lazy(() => import('@/pages/Repository/RepositoryPage'));
 const BulkUploadPage = lazy(() => import('@/pages/BulkUpload/BulkUploadPage'));
 const ReportsPage = lazy(() => import('@/pages/Reports/ReportsPage'));
@@ -131,6 +132,14 @@ export default function App() {
             element={
               <Suspense fallback={<PageLoader />}>
                 <PaymentPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="expenditure"
+            element={
+              <Suspense fallback={<PageLoader />}>
+                <ExpenditurePage />
               </Suspense>
             }
           />

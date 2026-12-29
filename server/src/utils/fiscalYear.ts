@@ -39,3 +39,35 @@ export function fyDateRangeUTC(fy: string): { start: Date; end: Date } {
     end: new Date(Date.UTC(startYear + 1, 3, 1)),
   };
 }
+
+const dayKey = (date: Date) => date.toISOString().slice(0, 10);
+const monthKey = (date: Date) => date.toISOString().slice(0, 7);
+const dayLabel = (date: Date) =>
+  date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const monthOnlyLabel = (date: Date) =>
+  date.toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+/**
+ * Realization can never come before recognition (recognition being the last Friday
+ * of its month). A realization in an earlier month is an error. One earlier in the
+ * same month is moved to the recognition date: screens that pick realization as a
+ * month send the 1st of that month. Returns the realization date to store, or the
+ * problem.
+ */
+export function realizationOnOrAfterRecognition(
+  recognition: Date,
+  realization: Date,
+  what = 'a milestone',
+): { date: Date } | { error: string } {
+  if (monthKey(realization) < monthKey(recognition)) {
+    return { error: `The realization date (${monthOnlyLabel(realization)}) cannot be before the recognition date (${dayLabel(recognition)}) for ${what}` };
+  }
+  return { date: dayKey(realization) < dayKey(recognition) ? new Date(recognition) : realization };
+}
+
+/** A receipt cannot be dated before its milestone's recognition date. */
+export function receiptBeforeRecognition(recognition: Date, received: Date, what = 'a milestone'): string | null {
+  return dayKey(received) < dayKey(recognition)
+    ? `A receipt dated ${dayLabel(received)} cannot be before the recognition date (${dayLabel(recognition)}) of ${what}`
+    : null;
+}

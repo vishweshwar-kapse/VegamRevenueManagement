@@ -2,24 +2,68 @@
  * Invoice → PO drawdown.
  *
  * Issuing an invoice draws down the invoiced/remaining value of each PO it
- * bills and moves the PO's status along the open → partial → closed track.
- * Cancelling a previously-issued invoice reverses that drawdown.
+ * bills and moves the PO's status along Received (open) → Partially Invoiced (partial)
+ * → Fully Invoiced (closed). Cancelling a previously-issued invoice reverses that drawdown.
+ * Call these after the invoice's own status is saved: the PO status is read from issued invoices.
  *
  * The PO pre('save') hook recomputes remainingValue = effectivePOValue −
  * invoicedValue, so this service only adjusts invoicedValue and status.
  */
 
-import PO from '../models/PO';
+import PO, { IPO, POStatus } from '../models/PO';
+import Invoice from '../models/Invoice';
 import { IInvoiceLineItem } from '../models/Invoice';
 import mongoose from 'mongoose';
 import { recordStatusChange } from './statusActivity';
 
 type Direction = 'apply' | 'reverse';
 
-function poStatusFor(invoiced: number, effective: number): 'open' | 'partial' | 'closed' {
-  if (effective > 0 && invoiced >= effective) return 'closed';
-  if (invoiced > 0) return 'partial';
-  return 'open';
+const BILLED_INVOICE_STATUSES = ['issued', 'partial', 'paid', 'overdue'];
+
+/**
+ * A live PO's status from what has been invoiced against it:
+ * Received (open) until any milestone is invoiced, Partially Invoiced (partial) while some
+ * milestones are still to invoice, Fully Invoiced (closed) once every milestone is.
+ * Only issued invoices count. A cancelled PO is left alone.
+ */
+export async function derivePOStatus(po: IPO): Promise<POStatus> {
+  if (po.status === 'cancelled') return 'cancelled';
+
+  const invoices = await Invoice.find({
+    isActive: true,
+    status: { $in: BILLED_INVOICE_STATUSES },
+    'lineItems.poId': po._id,
+  }).select('lineItems').lean();
+
+  const invoicedByMilestone = new Map<string, number>();
+  let invoicedTotal = 0;
+  for (const invoice of invoices) {
+    for (const line of invoice.lineItems || []) {
+      if (String(line.poId) !== String(po._id)) continue;
+      invoicedTotal += line.amount || 0;
+      for (const item of line.milestoneAllocations || []) {
+        const key = `${item.sowId}:${item.sowMilestoneId}`;
+        invoicedByMilestone.set(key, (invoicedByMilestone.get(key) || 0) + (item.amount || 0));
+      }
+    }
+  }
+
+  const milestones = (po.allocations || []).flatMap((allocation) =>
+    (allocation.milestoneAllocations || [])
+      .filter((item) => (item.amount || 0) > 0)
+      .map((item) => ({ key: `${allocation.sowId}:${item.sowMilestoneId}`, amount: item.amount })));
+
+  if (milestones.length === 0) {
+    // Older POs without milestone links: go by amount.
+    const effective = po.effectivePOValue || po.poValue || 0;
+    if (effective > 0 && invoicedTotal >= effective - 0.01) return 'closed';
+    return invoicedTotal > 0 ? 'partial' : 'open';
+  }
+
+  const invoicedCount = milestones.filter((m) => (invoicedByMilestone.get(m.key) || 0) > 0).length;
+  const fullyInvoiced = milestones.every((m) => (invoicedByMilestone.get(m.key) || 0) >= m.amount - 0.01);
+  if (fullyInvoiced) return 'closed';
+  return invoicedCount > 0 ? 'partial' : 'open';
 }
 
 async function adjust(
@@ -38,11 +82,8 @@ async function adjust(
     po.invoicedValue = nextInvoiced;
 
     const previousStatus = po.status;
-    const effective = po.effectivePOValue || po.poValue || 0;
     // Never override a manually cancelled PO.
-    if (po.status !== 'cancelled') {
-      po.status = poStatusFor(nextInvoiced, effective);
-    }
+    po.status = await derivePOStatus(po);
 
     await po.save();
     await recordStatusChange({

@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import {
+  Grid,
   Row, Col, Form, Input, Button, Typography, Checkbox, Divider,
   Card, message, Empty, Tooltip,
 } from 'antd';
@@ -17,6 +18,7 @@ interface Props {
 export default function ContactsTab({ customer }: Props) {
   const qc = useQueryClient();
   const [form] = Form.useForm<{ contacts: ContactPerson[] }>();
+  const isWide = Grid.useBreakpoint().md !== false;
 
   useEffect(() => {
     form.setFieldsValue({ contacts: customer.corporateContacts || [] });
@@ -61,37 +63,38 @@ export default function ContactsTab({ customer }: Props) {
         <Form.List name="contacts">
           {(fields, { add, remove }) => (
             <>
-              {fields.length > 0 && (
+              {/* Column headings on wide screens; on phones each field shows its placeholder. */}
+              {fields.length > 0 && isWide && (
                 <Row gutter={8} style={{ marginBottom: 4 }}>
-                  <Col flex="1"><Text style={{ fontSize: 11, color: '#8c8c8c' }}>NAME *</Text></Col>
-                  <Col style={{ width: 200 }}><Text style={{ fontSize: 11, color: '#8c8c8c' }}>EMAIL *</Text></Col>
-                  <Col style={{ width: 140 }}><Text style={{ fontSize: 11, color: '#8c8c8c' }}>PHONE</Text></Col>
-                  <Col style={{ width: 160 }}><Text style={{ fontSize: 11, color: '#8c8c8c' }}>DESIGNATION</Text></Col>
-                  <Col style={{ width: 70, textAlign: 'center' }}>
+                  <Col md={6}><Text style={{ fontSize: 11, color: '#8c8c8c' }}>NAME *</Text></Col>
+                  <Col md={6}><Text style={{ fontSize: 11, color: '#8c8c8c' }}>EMAIL *</Text></Col>
+                  <Col md={4}><Text style={{ fontSize: 11, color: '#8c8c8c' }}>PHONE</Text></Col>
+                  <Col md={4}><Text style={{ fontSize: 11, color: '#8c8c8c' }}>DESIGNATION</Text></Col>
+                  <Col md={2} style={{ textAlign: 'center' }}>
                     <Tooltip title="Primary contact">
                       <StarOutlined style={{ color: '#faad14' }} />
                     </Tooltip>
                   </Col>
-                  <Col style={{ width: 32 }} />
+                  <Col md={2} />
                 </Row>
               )}
 
               {fields.map(({ key, name }) => (
                 <div key={key}>
-                  <Row gutter={8} align="middle" style={{ marginBottom: 8 }}>
-                    <Col flex="1">
+                  <Row gutter={[8, 8]} align="top" style={{ marginBottom: 8 }}>
+                    <Col xs={24} md={6}>
                       <Form.Item
                         name={[name, 'name']}
-                        noStyle
+                        style={{ marginBottom: 0 }}
                         rules={[{ required: true, message: 'Name required' }]}
                       >
                         <Input placeholder="Full name" maxLength={80} />
                       </Form.Item>
                     </Col>
-                    <Col style={{ width: 200 }}>
+                    <Col xs={24} md={6}>
                       <Form.Item
                         name={[name, 'email']}
-                        noStyle
+                        style={{ marginBottom: 0 }}
                         rules={[
                           { required: true, message: 'Email required' },
                           { type: 'email', message: 'Invalid email' },
@@ -100,26 +103,27 @@ export default function ContactsTab({ customer }: Props) {
                         <Input placeholder="email@company.com" />
                       </Form.Item>
                     </Col>
-                    <Col style={{ width: 140 }}>
-                      <Form.Item name={[name, 'phone']} noStyle>
-                        <Input placeholder="+1 555 000 0000" />
+                    <Col xs={12} md={4}>
+                      <Form.Item name={[name, 'phone']} style={{ marginBottom: 0 }}>
+                        <Input placeholder="Phone" />
                       </Form.Item>
                     </Col>
-                    <Col style={{ width: 160 }}>
-                      <Form.Item name={[name, 'designation']} noStyle>
-                        <Input placeholder="e.g. CFO" maxLength={60} />
+                    <Col xs={12} md={4}>
+                      <Form.Item name={[name, 'designation']} style={{ marginBottom: 0 }}>
+                        <Input placeholder="Designation, e.g. CFO" maxLength={60} />
                       </Form.Item>
                     </Col>
-                    <Col style={{ width: 70, textAlign: 'center' }}>
+                    <Col xs={20} md={2} style={{ textAlign: isWide ? 'center' : 'left', paddingTop: 4 }}>
                       <Form.Item name={[name, 'isPrimary']} noStyle valuePropName="checked">
-                        <Checkbox />
+                        <Checkbox>{!isWide && 'Primary contact'}</Checkbox>
                       </Form.Item>
                     </Col>
-                    <Col style={{ width: 32 }}>
-                      <Tooltip title="Remove">
+                    <Col xs={4} md={2} style={{ textAlign: 'right', paddingTop: 4 }}>
+                      <Tooltip title="Delete contact">
                         <Button
                           size="small"
                           danger
+                          aria-label="Delete contact"
                           icon={<DeleteOutlined />}
                           onClick={() => remove(name)}
                         />

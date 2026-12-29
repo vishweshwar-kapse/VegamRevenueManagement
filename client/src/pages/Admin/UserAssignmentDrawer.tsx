@@ -9,6 +9,7 @@ import { usersApi } from '@/api/users';
 import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
 import { User, Customer, CustomerPlant, FORECAST_ROLES } from '@/types';
+import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
@@ -19,6 +20,7 @@ interface Props {
 }
 
 export default function UserAssignmentDrawer({ open, user, onClose }: Props) {
+  const drawerWidth = useFormDrawerWidth();
   const qc = useQueryClient();
   const [checkedSites, setCheckedSites] = useState<string[]>([]);
 
@@ -135,7 +137,7 @@ export default function UserAssignmentDrawer({ open, user, onClose }: Props) {
       open={open}
       onClose={onClose}
       maskClosable={false}
-      width={520}
+      width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

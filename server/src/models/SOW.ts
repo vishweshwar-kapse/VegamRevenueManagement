@@ -146,7 +146,7 @@ const SOWSchema = new Schema<ISOW>(
     },
     title: {
       type: String,
-      required: [true, 'SOW title is required'],
+      required: [true, 'SoW title is required'],
       trim: true,
     },
     description: { type: String },

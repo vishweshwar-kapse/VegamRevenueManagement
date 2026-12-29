@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import {
   Card, Table, Button, Tag, Space, Typography, Tooltip, Breadcrumb,
-  Popconfirm, message, Badge,
+  message, Badge,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, ApartmentOutlined, LockOutlined,
-} from '@ant-design/icons';
+  PlusOutlined, EditOutlined, ApartmentOutlined, } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import ActiveToggleButton from '@/components/ActiveToggleButton';
 import { usersApi } from '@/api/users';
 import { User, UserRole, USER_ROLE_LABELS, FORECAST_ROLES, CustomerPlant } from '@/types';
 import UserFormDrawer from './UserFormDrawer';
@@ -38,10 +38,11 @@ export default function UserListPage() {
   const toggleActiveMutation = useMutation({
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
       usersApi.update(id, { isActive }),
-    onSuccess: () => {
+    onSuccess: (_, { isActive }) => {
       qc.invalidateQueries({ queryKey: ['users'] });
+      message.success(isActive ? 'User reactivated' : 'User deactivated');
     },
-    onError: () => message.error('Failed to update user'),
+    onError: (err: any) => message.error(err?.response?.data?.message || 'Failed to update user'),
   });
 
   const openEdit = (user: User) => {
@@ -111,7 +112,7 @@ export default function UserListPage() {
       width: 140,
       render: (_: unknown, r: User) => (
         <Space size={4}>
-          <Tooltip title="Edit user">
+          <Tooltip title="Edit">
             <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
           </Tooltip>
           {FORECAST_ROLES.includes(r.role) && (
@@ -119,20 +120,11 @@ export default function UserListPage() {
               <Button size="small" icon={<ApartmentOutlined />} onClick={() => openAssign(r)} />
             </Tooltip>
           )}
-          <Tooltip title={r.isActive ? 'Deactivate' : 'Activate'}>
-            <Popconfirm
-              title={r.isActive ? 'Deactivate this user?' : 'Activate this user?'}
-              onConfirm={() => toggleActiveMutation.mutate({ id: r._id, isActive: !r.isActive })}
-              okText="Yes"
-              cancelText="No"
-            >
-              <Button
-                size="small"
-                icon={<LockOutlined />}
-                danger={r.isActive}
-              />
-            </Popconfirm>
-          </Tooltip>
+          <ActiveToggleButton
+            active={r.isActive}
+            noun="user"
+            onConfirm={() => toggleActiveMutation.mutate({ id: r._id, isActive: !r.isActive })}
+          />
         </Space>
       ),
     },
@@ -148,7 +140,7 @@ export default function UserListPage() {
         ]}
       />
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
         <div>
           <Title level={4} style={{ margin: 0 }}>User Management</Title>
           <Text type="secondary" style={{ fontSize: 13 }}>
@@ -172,6 +164,7 @@ export default function UserListPage() {
           loading={isLoading}
           pagination={false}
           size="small"
+          scroll={{ x: 'max-content' }}
           locale={{ emptyText: 'No users found' }}
         />
       </Card>

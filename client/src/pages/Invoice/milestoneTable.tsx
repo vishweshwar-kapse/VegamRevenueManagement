@@ -52,6 +52,9 @@ export const milestoneDetailColumns = [
   { title: 'Realization', dataIndex: 'realizationDate', key: 'realizationDate', width: 110, render: renderMonth },
 ];
 
+/** Inside an invoice the Invoice column only repeats the invoice being viewed, so it is left out. */
+export const invoiceMilestoneColumns = milestoneDetailColumns.filter((column) => column.key !== 'invoices');
+
 /** One label/value line inside the Milestone Allocation cell. */
 export function AllocationFigure({ label, value, color }: { label: string; value: number; color?: string }) {
   return (

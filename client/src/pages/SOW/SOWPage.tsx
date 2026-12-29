@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import {
-  Card, Table, Button, Space, Typography, Select, Input, Statistic,
+  Card, Table, Button, Space, Typography, Select, Input, Statistic, Tag,
   Row, Col, Popconfirm, Tooltip, message, Grid, Empty, Modal,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import QueryError from '@/components/QueryError';
 import { sowsApi } from '@/api/sows';
 import { entitiesApi } from '@/api/entities';
 import { customersApi } from '@/api/customers';
@@ -14,7 +15,7 @@ import { customerPlantsApi } from '@/api/customerPlants';
 import { forecastsApi } from '@/api/forecasts';
 import { SOW, SOWStatus, SOWMilestoneStatus, Customer, CustomerPlant, Forecast } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
-import { SOW_STATUS_OPTIONS, COLORS, FONT_SIZE } from '@/constants/theme';
+import { SOW_STATUS_OPTIONS, SOW_STATUS_COLORS, SOW_STATUS_LABELS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { currentSowStatus } from '@/utils/sowStatus';
 import { fmt } from '@/utils/format';
 import { getFYOptions } from '@/utils/forecastBulk';
@@ -22,8 +23,9 @@ import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import { saveBlob, today, FailedRow } from '@/utils/excelBulk';
 import {
   SowRefData, generateTemplate, parseAndValidate, buildSowErrorWorkbook,
-  exportSows, payloadToFailedRow,
+  exportSows,
 } from '@/utils/sowBulk';
+import { rejectedRows, fetchAllPages } from '@/utils/bulkRules';
 import SOWFormDrawer from './SOWFormDrawer';
 import {
   MilestoneStatusCell, MilestoneStatusLineDef, MilestoneStatusTitle,
@@ -63,7 +65,7 @@ export default function SOWPage() {
   const [fyFilter, setFyFilter] = useState<string | undefined>(undefined);
   const [search, setSearch] = useState('');
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['sows', fyFilter, statusFilter],
     queryFn: () => sowsApi.list({ fy: fyFilter, status: statusFilter, limit: 200 }),
     enabled: isForecastUser,
@@ -95,12 +97,12 @@ export default function SOWPage() {
   const deactivateMutation = useMutation({
     mutationFn: (id: string) => sowsApi.deactivate(id),
     onSuccess: () => {
-      message.success('SOW removed');
+      message.success('SoW deleted');
       qc.invalidateQueries({ queryKey: ['sows'] });
       qc.invalidateQueries({ queryKey: ['forecasts'] });
       qc.invalidateQueries({ queryKey: ['forecast-milestone-breakdown'] });
     },
-    onError: () => message.error('Failed to remove SOW'),
+    onError: () => message.error('Failed to remove SoW'),
   });
 
   const openCreate = () => {
@@ -116,16 +118,16 @@ export default function SOWPage() {
   // ── Bulk upload ────────────────────────────────────────────────────────────
   // Reference data restricted to what THIS user can access (admins see all).
   const loadRefData = async (): Promise<SowRefData> => {
-    const [eRes, cRes, pRes, fRes] = await Promise.all([
+    const [eRes, cRes, pRes, allForecasts, allSows] = await Promise.all([
       entitiesApi.list(),
       customersApi.list({ isActive: true, limit: 500 }),
       customerPlantsApi.listAll(),
-      forecastsApi.list({ limit: 500 }),
+      fetchAllPages<Forecast>((page, limit) => forecastsApi.list({ page, limit })),
+      fetchAllPages<SOW>((page, limit) => sowsApi.list({ page, limit })),
     ]);
     const allEntities = (eRes.data as any)?.data || [];
     const allCustomers: Customer[] = (cRes.data as any)?.data || [];
     const allPlants: CustomerPlant[] = (pRes.data as any)?.data || [];
-    const allForecasts: Forecast[] = (fRes.data as any)?.data || [];
 
     const isAdmin = currentUser?.role === 'finance_admin';
     const idOf = (x: unknown) => (typeof x === 'string' ? x : (x as { _id: string })?._id);
@@ -137,6 +139,7 @@ export default function SOWPage() {
       customers: isAdmin ? allCustomers : allCustomers.filter((c) => aCust.includes(c._id)),
       plants: isAdmin ? allPlants : allPlants.filter((p) => aSite.includes(p._id)),
       forecasts: isAdmin ? allForecasts : allForecasts.filter((f) => aCust.includes(String(idOf(f.customerId)))),
+      sows: allSows,
     };
   };
 
@@ -152,7 +155,7 @@ export default function SOWPage() {
   const handleUpload = async (file: File) => {
     try {
       const ref = await loadRefData();
-      const { valid, failed, totalDataRows } = await parseAndValidate(file, ref);
+      const { valid, failed, totalDataRows, totalRecords } = await parseAndValidate(file, ref);
       if (totalDataRows === 0) {
         message.warning('The uploaded file has no data rows.');
         return;
@@ -166,7 +169,7 @@ export default function SOWPage() {
           uploaded += 1;
         } catch (err: any) {
           const msg = err?.response?.data?.message || err?.response?.data?.errors?.[0]?.msg || 'Server rejected this record';
-          serverFailed.push(payloadToFailedRow(item.payload, ref, msg));
+          serverFailed.push(...rejectedRows(item.rows, msg));
         }
       }
 
@@ -181,12 +184,12 @@ export default function SOWPage() {
         saveBlob(await buildSowErrorWorkbook(ref, allFailed), `sow-upload-errors-${today()}.xlsx`);
         Modal.warning({
           title: 'Some records could not be uploaded',
-          content: `${uploaded} of ${totalDataRows} record(s) uploaded. ${allFailed.length} failed validation — a file with only the failed rows has been downloaded, with the reason commented on each flagged cell.`,
+          content: `${uploaded} of ${totalRecords} record(s) uploaded. ${allFailed.length} row(s) could not be uploaded — a file with only those rows has been downloaded, with the reason commented on each flagged cell.`,
         });
       } else {
         Modal.success({
           title: 'Upload successful',
-          content: `${uploaded} SOW${uploaded === 1 ? '' : 's'} uploaded successfully.`,
+          content: `${uploaded} SoW${uploaded === 1 ? '' : 's'} uploaded successfully.`,
         });
       }
     } catch (err: any) {
@@ -221,11 +224,21 @@ export default function SOWPage() {
 
   const columns = [
     {
-      title: 'SOW ID',
+      title: 'SoW ID',
       dataIndex: 'sowId',
       key: 'sowId',
       width: 130,
       render: (id: string) => <Text code style={{ fontSize: FONT_SIZE.sm }}>{id}</Text>,
+    },
+    {
+      title: 'SoW Title',
+      dataIndex: 'title',
+      key: 'title',
+      render: (t: string) => (
+        <Tooltip title={t}>
+          <Text ellipsis style={{ maxWidth: 200, fontSize: FONT_SIZE.md }}>{t}</Text>
+        </Tooltip>
+      ),
     },
     {
       title: 'Customer / Site',
@@ -246,16 +259,6 @@ export default function SOWPage() {
       },
     },
     {
-      title: 'Title',
-      dataIndex: 'title',
-      key: 'title',
-      render: (t: string) => (
-        <Tooltip title={t}>
-          <Text ellipsis style={{ maxWidth: 200, fontSize: FONT_SIZE.md }}>{t}</Text>
-        </Tooltip>
-      ),
-    },
-    {
       title: 'Total Value',
       dataIndex: 'totalValue',
       key: 'totalValue',
@@ -266,7 +269,7 @@ export default function SOWPage() {
       ),
     },
     {
-      title: <MilestoneStatusTitle label="SoW Milestone Status" />,
+      title: <MilestoneStatusTitle label="SoW MS Status" />,
       key: 'milestoneStatus',
       width: 260,
       render: (_: unknown, r: SOW) => (
@@ -289,6 +292,15 @@ export default function SOWPage() {
       },
     },
     {
+      title: 'Status',
+      key: 'status',
+      width: 110,
+      render: (_: unknown, r: SOW) => {
+        const status = currentSowStatus(r);
+        return <Tag color={SOW_STATUS_COLORS[status]}>{SOW_STATUS_LABELS[status] || status}</Tag>;
+      },
+    },
+    {
       title: '',
       key: 'actions',
       width: 80,
@@ -297,12 +309,12 @@ export default function SOWPage() {
           <Tooltip title="Edit">
             <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
           </Tooltip>
-          <Tooltip title="Remove">
+          <Tooltip title="Delete">
             <Popconfirm
-              title="Remove this SOW?"
+              title="Delete this SoW?"
               description="This action cannot be undone."
               onConfirm={() => deactivateMutation.mutate(r._id)}
-              okText="Remove"
+              okText="Delete"
               okButtonProps={{ danger: true }}
             >
               <Button size="small" danger icon={<DeleteOutlined />} />
@@ -316,7 +328,7 @@ export default function SOWPage() {
   if (!isForecastUser) {
     return (
       <Card>
-        <Empty description="You don't have access to the SOW module." />
+        <Empty description="You don't have access to the SoW module." />
       </Card>
     );
   }
@@ -327,11 +339,11 @@ export default function SOWPage() {
         <div>
           <Title level={isMobile ? 5 : 4} style={{ margin: 0 }}>Statements of Work</Title>
           <Text type="secondary" style={{ fontSize: FONT_SIZE.md }}>
-            Manage SOWs, milestones, and forecast linkages
+            Manage SoWs, milestones, and forecast linkages
           </Text>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          {!isMobile && 'Create SOW'}
+          {isMobile ? 'New' : 'New SoW'}
         </Button>
       </div>
 
@@ -340,7 +352,7 @@ export default function SOWPage() {
         <Col xs={24} sm={8}>
           <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
             <Statistic
-              title={<span style={{ fontSize: FONT_SIZE.xs }}>Total SOWs</span>}
+              title={<span style={{ fontSize: FONT_SIZE.xs }}>Total SoWs</span>}
               value={sows.length}
               valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: COLORS.primary }}
             />
@@ -349,9 +361,9 @@ export default function SOWPage() {
         <Col xs={24} sm={16}>
           <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
             <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 4 }}>
-              SOWs by status
+              SoWs by status
             </Text>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 8 }}>
               {statusCounts.map((item) => (
                 <div key={item.value}>
                   <div style={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: STATUS_TEXT_COLORS[item.value] }}>
@@ -386,7 +398,7 @@ export default function SOWPage() {
           />
           <Input
             prefix={<SearchOutlined />}
-            placeholder="Search SOW ID, customer, title…"
+            placeholder="Search SoW ID, customer, title…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             allowClear
@@ -398,23 +410,26 @@ export default function SOWPage() {
       {/* Bulk Upload */}
       <BulkUploadSection
         title="Bulk Upload"
-        description="Download the template, fill in your SOWs (one milestone per row), and upload. Download exports the currently filtered records."
+        description="Download the template, fill in your SoWs (one milestone per row), and upload. Download exports the currently filtered records."
         onDownloadTemplate={handleDownloadTemplate}
         onUpload={handleUpload}
         onExport={handleExport}
       />
 
       {/* Table */}
+      {isError && <QueryError what="SoWs" onRetry={() => refetch()} />}
       <Card size="small" styles={{ body: { padding: 0 } }}>
         <Table
           dataSource={sows}
           columns={columns}
           rowKey="_id"
           loading={isLoading}
-          pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} SOWs` }}
+          pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} SoWs` }}
           size="small"
-          scroll={{ x: 1010 }}
-          locale={{ emptyText: 'No SOWs found. Create your first SOW.' }}
+          scroll={{ x: 1120 }}
+          locale={{ emptyText: search || fyFilter || statusFilter
+            ? 'No SoWs match the filters.'
+            : 'No SoWs yet. Press New SoW to add one.' }}
         />
       </Card>
 

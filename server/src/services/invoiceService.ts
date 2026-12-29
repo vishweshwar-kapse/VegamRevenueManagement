@@ -17,6 +17,7 @@ import PO from '../models/PO';
 import Invoice from '../models/Invoice';
 import { Currency } from '../models/Invoice';
 import { createError } from '../middleware/errorHandler';
+import { applyReceipts, assertReceiptsAfterRecognition, parseReceipts, Receipt } from './receipts';
 
 /**
  * Payment status of an issued invoice, from what has been received against it.
@@ -39,6 +40,7 @@ export interface RawLineItem {
     amount: number | string;
     receivedAmount?: number | string;
     receivedDate?: string | null;
+    receipts?: { amount: number | string; date: string; note?: string }[];
   }[];
 }
 
@@ -55,6 +57,7 @@ export interface BuiltLineItem {
     amount: number;
     receivedAmount?: number;
     receivedDate?: Date;
+    receipts?: Receipt[];
   }[];
 }
 
@@ -95,6 +98,11 @@ export async function buildInvoiceLineItems(
     throw createError('The PO must belong to the selected customer', 400);
   }
 
+  const cancelledPO = pos.find((p) => p.status === 'cancelled');
+  if (cancelledPO) {
+    throw createError(`PO ${cancelledPO.poNumber} is cancelled and cannot be invoiced`, 400);
+  }
+
   const poById = new Map(pos.map((p) => [String(p._id), p]));
 
   const invoiceFilter: Record<string, unknown> = {
@@ -124,17 +132,23 @@ export async function buildInvoiceLineItems(
       }
       milestoneAllocations = l.milestoneAllocations
         .filter((allocation) => Number(allocation.amount) > 0)
-        .map((allocation) => ({
-          sowId: new mongoose.Types.ObjectId(String(allocation.sowId)),
-          sowMilestoneId: new mongoose.Types.ObjectId(String(allocation.sowMilestoneId)),
-          amount: Number(allocation.amount),
-          ...(allocation.receivedAmount !== undefined
-            ? { receivedAmount: Number(allocation.receivedAmount) }
-            : {}),
-          ...(Number(allocation.receivedAmount) > 0 && allocation.receivedDate
-            ? { receivedDate: new Date(allocation.receivedDate) }
-            : {}),
-        }));
+        .map((allocation) => {
+          const built: NonNullable<BuiltLineItem['milestoneAllocations']>[number] = {
+            sowId: new mongoose.Types.ObjectId(String(allocation.sowId)),
+            sowMilestoneId: new mongoose.Types.ObjectId(String(allocation.sowMilestoneId)),
+            amount: Number(allocation.amount),
+          };
+          if (allocation.receipts !== undefined) {
+            // A list of dated receipts: the received total and latest date follow from it.
+            applyReceipts(built, parseReceipts(allocation.receipts, built.amount));
+          } else {
+            if (allocation.receivedAmount !== undefined) built.receivedAmount = Number(allocation.receivedAmount);
+            if (Number(allocation.receivedAmount) > 0 && allocation.receivedDate) {
+              built.receivedDate = new Date(allocation.receivedDate);
+            }
+          }
+          return built;
+        });
       if (milestoneAllocations.some((item) => (item.receivedAmount || 0) > item.amount + 0.01)) {
         throw createError('Received amount cannot exceed the invoice amount for a milestone', 400);
       }
@@ -179,6 +193,8 @@ export async function buildInvoiceLineItems(
       ...(milestoneAllocations ? { milestoneAllocations } : {}),
     };
   });
+
+  await assertReceiptsAfterRecognition(lineItems.flatMap((line) => line.milestoneAllocations || []));
 
   return {
     lineItems,

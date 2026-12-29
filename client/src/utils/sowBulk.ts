@@ -1,15 +1,20 @@
-import { Entity, Customer, CustomerPlant, Forecast, SOW, SOWStatus } from '@/types';
+import { Entity, Customer, CustomerPlant, Forecast, SOW, SOWStatus, Currency } from '@/types';
 import { CreateSOWPayload } from '@/api/sows';
 import { SOW_STATUS_LABELS, SOW_STATUS_OPTIONS } from '@/constants/theme';
 import { currentSowStatus } from './sowStatus';
 import {
   loadExcelJS, workbookToBlob, styleHeaderRow, setupSheet, addHeaderHints, refRange,
-  cellToString, parseAmount, parseDate, writeFailedRows, FailedRow,
+  parseAmount, parseDate, writeFailedRows, FailedRow,
 } from './excelBulk';
+import {
+  idOf, headersMatch, OLD_TEMPLATE_MESSAGE, readDataRows, groupBy, checkSameAcrossRows, groupFailures,
+  recognitionDateOf, defaultRealizationDate, creditDaysOf, siteCurrencyOf, BulkParseResult,
+} from './bulkRules';
 
 /**
- * Bulk upload for SOWs. One spreadsheet row represents one SOW milestone.
- * Entities/customers/sites are referenced by code and resolved to IDs.
+ * Bulk upload for SOWs. One spreadsheet row is one SOW milestone; rows with the
+ * same Entity, Customer, Site, Title and SOW Date make up one SOW — the same
+ * entry the SOW form takes, checked against the same rules.
  */
 
 export const TEMPLATE_HEADERS = [
@@ -19,7 +24,8 @@ export const TEMPLATE_HEADERS = [
   'Title',
   'Description',
   'Status',
-  'SOW Date',
+  'Currency',
+  'SoW Date',
   'Milestone Description',
   'Milestone Amount',
   'Recognition Month',
@@ -30,33 +36,38 @@ export const TEMPLATE_HEADERS = [
 ] as const;
 
 const COL = {
-  entityCode: 1, customerCode: 2, siteCode: 3, title: 4, description: 5, status: 6,
-  sowDate: 7, msDescription: 8, msAmount: 9, recognitionDate: 10,
-  realizationDate: 11, forecastId: 12, forecastMilestoneId: 13, notes: 14,
+  entityCode: 1, customerCode: 2, siteCode: 3, title: 4, description: 5, status: 6, currency: 7,
+  sowDate: 8, msDescription: 9, msAmount: 10, recognitionDate: 11,
+  realizationDate: 12, forecastId: 13, forecastMilestoneId: 14, notes: 15,
 } as const;
 
-const WIDTHS = [14, 16, 16, 34, 30, 20, 16, 30, 14, 18, 18, 18, 28, 28];
-const SHEET_NAME = 'SOWs';
+const WIDTHS = [14, 16, 16, 34, 30, 16, 10, 14, 30, 16, 18, 18, 18, 28, 28];
+const SHEET_NAME = 'SoWs';
+const CURRENCIES: Currency[] = ['USD', 'INR', 'EUR', 'GBP', 'SGD', 'AED'];
 
 export interface SowRefData {
   entities: Entity[];
   customers: Customer[];
   plants: CustomerPlant[];
   forecasts: Forecast[];
+  /** Existing SOWs, to see which forecast milestones are already taken. */
+  sows: SOW[];
 }
 
 const STATUS_BY_INPUT: Record<string, SOWStatus> = Object.fromEntries(
   SOW_STATUS_OPTIONS.map(({ value, label }) => [label.toLowerCase(), value]),
 );
 
-const custId = (v: unknown) => (typeof v === 'string' ? v : (v as { _id: string })?._id);
 const name = (v: unknown, key: string) => (v && typeof v === 'object' ? String((v as any)[key] ?? '') : '');
+
+/** SoWs already linked to a forecast, as the SOW form counts them. */
+function sowsOfForecast(forecast: Forecast, sows: SOW[]): SOW[] {
+  const linked = new Set((forecast.linkedSOWIds || []).map((id) => idOf(id)));
+  return sows.filter((sow) => idOf(sow.forecastId) === forecast._id || linked.has(sow._id));
+}
 
 // ── 1. Template / error workbook (shared shell) ─────────────────────────────────
 
-// Shared shell (dropdowns, hints, Reference sheet). With dataRows it becomes the
-// error file: failed rows written under the header with the bad cells flagged,
-// keeping the same dropdowns/Reference data as the template.
 async function buildWorkbook(ref: SowRefData, dataRows: FailedRow[] = []): Promise<Blob> {
   const Excel = await loadExcelJS();
   const wb = new Excel.Workbook();
@@ -70,47 +81,52 @@ async function buildWorkbook(ref: SowRefData, dataRows: FailedRow[] = []): Promi
     if (ref.customers.length) ws.getCell(r, COL.customerCode).dataValidation = { type: 'list', allowBlank: false, formulae: [refRange('C', ref.customers.length)] };
     if (ref.plants.length) ws.getCell(r, COL.siteCode).dataValidation = { type: 'list', allowBlank: false, formulae: [refRange('E', ref.plants.length)] };
     ws.getCell(r, COL.status).dataValidation = { type: 'list', allowBlank: true, formulae: [`"${statusList.join(',')}"`] };
-    if (ref.forecasts.length) ws.getCell(r, COL.forecastId).dataValidation = { type: 'list', allowBlank: true, formulae: [refRange('H', ref.forecasts.length)] };
+    ws.getCell(r, COL.currency).dataValidation = { type: 'list', allowBlank: true, formulae: [`"${CURRENCIES.join(',')}"`] };
+    if (ref.forecasts.length) ws.getCell(r, COL.forecastId).dataValidation = { type: 'list', allowBlank: true, formulae: [refRange('I', ref.forecasts.length)] };
   }
 
   addHeaderHints(ws, {
     [COL.entityCode]: 'Required. Pick an Entity Code (see Reference sheet).',
     [COL.customerCode]: 'Required. Pick a Customer Code (see Reference sheet).',
     [COL.siteCode]: 'Required. Pick a Site Code belonging to that customer.',
-    [COL.title]: 'Required. SOW title.',
-    [COL.status]: 'Optional. Draft, Submitted, Signed or Cancelled. Defaults to Draft.',
-    [COL.sowDate]: 'Required. Date of the overall SOW, e.g. 2026-04-15.',
-    [COL.msAmount]: 'Milestone amount (number > 0).',
+    [COL.title]: 'Required. Rows with the same Entity, Customer, Site, Title and SoW Date form one SoW — one row per milestone.',
+    [COL.status]: 'Optional. Draft, Submitted, Signed or Cancelled. Defaults to Draft. Same on every row of the SoW.',
+    [COL.currency]: "Optional. Defaults to the site's currency. Same on every row of the SoW.",
+    [COL.sowDate]: 'Required. Date of the overall SoW, e.g. 2026-04-15.',
+    [COL.msDescription]: 'Required. What this milestone covers.',
+    [COL.msAmount]: 'Required. Milestone amount (number > 0).',
     [COL.recognitionDate]: 'Required. Recognition month; enter any date in the month, e.g. 2026-04-01.',
-    [COL.realizationDate]: 'Required. Expected cash realization date, e.g. 2026-05-15.',
-    [COL.forecastId]: 'Optional. Link an existing Forecast ID; leave blank to auto-create one.',
-    [COL.forecastMilestoneId]: 'Optional. Must be a milestone ID on the selected forecast.',
+    [COL.realizationDate]: "Optional. Expected cash date. Leave blank to take the recognition date plus the site's credit period, as the form does.",
+    [COL.forecastId]: 'Optional. Link an existing Forecast ID (same customer and site); leave blank to auto-create one. Same on every row of the SoW.',
+    [COL.forecastMilestoneId]: 'Optional. A milestone of the linked forecast that no other SoW uses yet (see Reference sheet).',
   });
 
-  // Error file: write the failed rows and flag the offending cells.
   writeFailedRows(ws, dataRows);
 
-  // Reference sheet: Entity=A, Customer=C, Site=E, Forecast=H (dropdown sources).
+  // Reference sheet: Entity=A, Customer=C, Site=E, Forecast=I (dropdown sources).
   const refWs = wb.addWorksheet('Reference');
   refWs.columns = [
     { width: 16 }, { width: 28 }, { width: 16 }, { width: 28 },
-    { width: 16 }, { width: 26 }, { width: 24 }, { width: 18 }, { width: 34 },
-    { width: 24 }, { width: 30 },
+    { width: 16 }, { width: 26 }, { width: 24 }, { width: 10 },
+    { width: 18 }, { width: 34 }, { width: 24 }, { width: 10 }, { width: 34 },
   ];
   styleHeaderRow(refWs.addRow([
     'Entity Code', 'Entity Name', 'Customer Code', 'Customer Name',
-    'Site Code', 'Site Name', 'Belongs to Customer',
-    'Forecast ID', 'Forecast Description', 'Forecast Customer', 'Forecast Milestone IDs',
+    'Site Code', 'Site Name', 'Belongs to Customer', 'Site Currency',
+    'Forecast ID', 'Forecast Title', 'Forecast Customer', 'Forecast Currency', 'Unused Forecast Milestone IDs',
   ]));
+  const taken = new Set(ref.sows.flatMap((sow) => sow.milestones.map((m) => m.forecastMilestoneId).filter(Boolean)));
   const rows = Math.max(ref.entities.length, ref.customers.length, ref.plants.length, ref.forecasts.length);
   for (let i = 0; i < rows; i += 1) {
     const e = ref.entities[i]; const c = ref.customers[i]; const p = ref.plants[i]; const f = ref.forecasts[i];
+    const owner = p ? ref.customers.find((customer) => customer._id === idOf(p.customerId)) : undefined;
     refWs.addRow([
       e?.entityCode ?? '', e?.name ?? '',
       c?.code ?? '', c?.name ?? '',
-      p?.plantCode ?? '', p?.plantName ?? '', name(p?.customerId, 'name'),
-      f?.forecastId ?? '', f?.description ?? '', name(f?.customerId, 'name'),
-      (f?.revenueEntries || []).map((entry) => entry.milestoneId).filter(Boolean).join(', '),
+      p?.plantCode ?? '', p?.plantName ?? '', name(p?.customerId, 'name') || owner?.name || '',
+      p ? siteCurrencyOf(p, owner) : '',
+      f?.forecastId ?? '', f?.title || f?.description || '', name(f?.customerId, 'name'), f?.currency ?? '',
+      (f?.revenueEntries || []).map((entry) => entry.milestoneId).filter((id) => id && !taken.has(id)).join(', '),
     ]);
   }
 
@@ -121,11 +137,7 @@ export const generateTemplate = (ref: SowRefData): Promise<Blob> => buildWorkboo
 
 // ── 2. Parse & validate ────────────────────────────────────────────────────────
 
-export interface ParsedResult {
-  valid: { rowNumber: number; payload: CreateSOWPayload }[];
-  failed: FailedRow[];
-  totalDataRows: number;
-}
+export type ParsedResult = BulkParseResult<CreateSOWPayload>;
 
 export async function parseAndValidate(file: File, ref: SowRefData): Promise<ParsedResult> {
   const Excel = await loadExcelJS();
@@ -133,145 +145,174 @@ export async function parseAndValidate(file: File, ref: SowRefData): Promise<Par
   await wb.xlsx.load(await file.arrayBuffer());
   const ws = wb.getWorksheet(SHEET_NAME) ?? wb.worksheets[0];
   if (!ws) throw new Error('The uploaded file has no worksheets.');
+  if (!headersMatch(ws, TEMPLATE_HEADERS)) throw new Error(OLD_TEMPLATE_MESSAGE);
 
   const entityByCode = new Map(ref.entities.map((e) => [e.entityCode.toLowerCase(), e]));
   const customerByCode = new Map(ref.customers.map((c) => [c.code.toLowerCase(), c]));
   const plantByCode = new Map(ref.plants.map((p) => [p.plantCode.toLowerCase(), p]));
   const forecastById = new Map(ref.forecasts.map((f) => [f.forecastId.toLowerCase(), f]));
+  // Forecast milestones already used by a SOW, plus those claimed earlier in this file.
+  const takenMilestones = new Set(ref.sows.flatMap((sow) =>
+    sow.milestones.map((m) => m.forecastMilestoneId).filter((id): id is string => !!id)));
 
-  const valid: ParsedResult['valid'] = [];
-  const failed: FailedRow[] = [];
-  let totalDataRows = 0;
+  const rows = readDataRows(ws, TEMPLATE_HEADERS.length);
+  const result: ParsedResult = { valid: [], failed: [], totalDataRows: rows.length, totalRecords: 0 };
+  const groups = groupBy(rows, (row) => [COL.entityCode, COL.customerCode, COL.siteCode, COL.title, COL.sowDate]
+    .map((col) => row.get(col).toLowerCase()).join('|'));
+  result.totalRecords = groups.length;
 
-  ws.eachRow((row, rowNumber) => {
-    if (rowNumber === 1) return;
-    const values: (string | number | null)[] = [];
-    for (let c = 1; c <= TEMPLATE_HEADERS.length; c += 1) values.push(cellToString(row.getCell(c).value) || null);
-    if (values.every((v) => v === null || v === '')) return;
-    totalDataRows += 1;
+  groups.forEach((group) => {
+    const first = group[0];
+    checkSameAcrossRows(group, [
+      { col: COL.description, label: 'Description' },
+      { col: COL.status, label: 'Status' },
+      { col: COL.currency, label: 'Currency' },
+      { col: COL.forecastId, label: 'Link Forecast ID' },
+      { col: COL.notes, label: 'Notes' },
+    ]);
 
-    const errors: FailedRow['errors'] = [];
-    const get = (col: number) => cellToString(row.getCell(col).value);
+    const entity = entityByCode.get(first.get(COL.entityCode).toLowerCase());
+    if (!first.get(COL.entityCode)) first.error(COL.entityCode, 'Entity Code is required');
+    else if (!entity) first.error(COL.entityCode, `No entity with code "${first.get(COL.entityCode)}"`);
 
-    const entity = entityByCode.get(get(COL.entityCode).toLowerCase());
-    if (!get(COL.entityCode)) errors.push({ col: COL.entityCode, message: 'Entity Code is required' });
-    else if (!entity) errors.push({ col: COL.entityCode, message: `No entity with code "${get(COL.entityCode)}"` });
+    const customer = customerByCode.get(first.get(COL.customerCode).toLowerCase());
+    if (!first.get(COL.customerCode)) first.error(COL.customerCode, 'Customer Code is required');
+    else if (!customer) first.error(COL.customerCode, `No customer with code "${first.get(COL.customerCode)}" that you can use`);
 
-    const customer = customerByCode.get(get(COL.customerCode).toLowerCase());
-    if (!get(COL.customerCode)) errors.push({ col: COL.customerCode, message: 'Customer Code is required' });
-    else if (!customer) errors.push({ col: COL.customerCode, message: `No customer with code "${get(COL.customerCode)}"` });
-
-    const plant = plantByCode.get(get(COL.siteCode).toLowerCase());
-    if (!get(COL.siteCode)) errors.push({ col: COL.siteCode, message: 'Site Code is required' });
-    else if (!plant) errors.push({ col: COL.siteCode, message: `No site with code "${get(COL.siteCode)}"` });
-    else if (customer && String(custId(plant.customerId)) !== customer._id) {
-      errors.push({ col: COL.siteCode, message: `Site does not belong to customer "${get(COL.customerCode)}"` });
+    const plant = plantByCode.get(first.get(COL.siteCode).toLowerCase());
+    if (!first.get(COL.siteCode)) first.error(COL.siteCode, 'Site Code is required');
+    else if (!plant) first.error(COL.siteCode, `No site with code "${first.get(COL.siteCode)}" that you can use`);
+    else if (customer && idOf(plant.customerId) !== customer._id) {
+      first.error(COL.siteCode, `Site does not belong to customer "${first.get(COL.customerCode)}"`);
     }
 
-    if (!get(COL.title)) errors.push({ col: COL.title, message: 'Title is required' });
-    const sowDateResult = parseDate(row.getCell(COL.sowDate).value);
-    let sowDate = '';
-    if ('error' in sowDateResult) errors.push({ col: COL.sowDate, message: sowDateResult.error });
-    else sowDate = sowDateResult.iso;
+    if (!first.get(COL.title)) first.error(COL.title, 'Title is required');
+    const sowDateResult = parseDate(first.value(COL.sowDate));
+    const sowDate = 'iso' in sowDateResult ? sowDateResult.iso : '';
+    if ('error' in sowDateResult) first.error(COL.sowDate, sowDateResult.error);
 
     let status: SOWStatus = 'draft';
-    const statusRaw = get(COL.status);
+    const statusRaw = first.get(COL.status);
     if (statusRaw) {
       const resolved = STATUS_BY_INPUT[statusRaw.toLowerCase()];
-      if (!resolved) errors.push({ col: COL.status, message: `Unknown status "${statusRaw}" — use Draft, Submitted, Signed or Cancelled` });
+      if (!resolved) first.error(COL.status, `Unknown status "${statusRaw}" — use Draft, Submitted, Signed or Cancelled`);
       else status = resolved;
     }
 
-    if (!get(COL.msDescription)) errors.push({ col: COL.msDescription, message: 'Milestone Description is required' });
-    const amtRes = parseAmount(row.getCell(COL.msAmount).value);
-    let amount = 0;
-    if ('error' in amtRes) errors.push({ col: COL.msAmount, message: amtRes.error });
-    else if (amtRes.num <= 0) errors.push({ col: COL.msAmount, message: 'Milestone Amount must be greater than 0' });
-    else amount = amtRes.num;
-
-    const recognitionDateResult = parseDate(row.getCell(COL.recognitionDate).value);
-    let recognitionDate = '';
-    if ('error' in recognitionDateResult) {
-      errors.push({ col: COL.recognitionDate, message: recognitionDateResult.error });
-    } else recognitionDate = recognitionDateResult.iso;
-
-    const realizationDateResult = parseDate(row.getCell(COL.realizationDate).value);
-    let realizationDate = '';
-    if ('error' in realizationDateResult) {
-      errors.push({ col: COL.realizationDate, message: realizationDateResult.error });
-    } else realizationDate = realizationDateResult.iso;
-
-    // Optional forecast link
-    let forecastId: string | undefined;
-    const fRaw = get(COL.forecastId);
-    if (fRaw) {
-      const f = forecastById.get(fRaw.toLowerCase());
-      if (!f) errors.push({ col: COL.forecastId, message: `No forecast with ID "${fRaw}"` });
-      else if (customer && String(custId(f.customerId)) !== customer._id) {
-        errors.push({ col: COL.forecastId, message: 'Forecast belongs to a different customer' });
-      } else if (plant && String(custId(f.plantId)) !== plant._id) {
-        errors.push({ col: COL.forecastId, message: 'Forecast belongs to a different site' });
-      } else forecastId = f._id;
+    // Currency: the site's unless overridden, as on the form.
+    const currencyRaw = first.get(COL.currency).toUpperCase();
+    const currency = (currencyRaw || siteCurrencyOf(plant, customer)) as Currency;
+    if (currencyRaw && !CURRENCIES.includes(currencyRaw as Currency)) {
+      first.error(COL.currency, `Unknown currency "${first.get(COL.currency)}" — use ${CURRENCIES.join(', ')}`);
     }
-    const forecastMilestoneId = get(COL.forecastMilestoneId) || undefined;
-    if (forecastMilestoneId && !forecastId) {
-      errors.push({ col: COL.forecastMilestoneId, message: 'Select the forecast containing this milestone' });
-    } else if (forecastMilestoneId) {
-      const forecast = ref.forecasts.find((item) => item._id === forecastId);
-      if (!forecast?.revenueEntries?.some((entry) => entry.milestoneId === forecastMilestoneId)) {
-        errors.push({ col: COL.forecastMilestoneId, message: 'Milestone ID is not on the selected forecast' });
+
+    // Forecast link: same customer and site, with a milestone left to link, and
+    // in this currency unless no other SOW uses it (it then follows this SOW).
+    let forecast: Forecast | undefined;
+    const forecastRaw = first.get(COL.forecastId);
+    if (forecastRaw) {
+      forecast = forecastById.get(forecastRaw.toLowerCase());
+      if (!forecast) first.error(COL.forecastId, `No forecast with ID "${forecastRaw}" that you can use`);
+      else if (customer && idOf(forecast.customerId) !== customer._id) {
+        first.error(COL.forecastId, 'Forecast belongs to a different customer');
+      } else if (plant && idOf(forecast.plantId) !== plant._id) {
+        first.error(COL.forecastId, 'Forecast belongs to a different site');
+      } else {
+        const unused = (forecast.revenueEntries || []).filter((entry) => entry.milestoneId && !takenMilestones.has(entry.milestoneId));
+        const otherSOWs = sowsOfForecast(forecast, ref.sows).length;
+        if (!unused.length) {
+          first.error(COL.forecastId, `Forecast ${forecast.forecastId} has no milestones left to link to a SoW`);
+        } else if (forecast.currency !== currency && otherSOWs > 0) {
+          first.error(COL.forecastId,
+            `Forecast ${forecast.forecastId} holds SoWs in ${forecast.currency}. Create a new forecast for this ${currency} SoW, or leave this blank to auto-create one`);
+        }
       }
     }
 
-    if (errors.length > 0) { failed.push({ values, errors }); return; }
+    // Milestones, one per row.
+    const creditDays = creditDaysOf(customer, plant);
+    const usedInSow = new Set<string>();
+    const milestones = group.map((row) => {
+      const description = row.get(COL.msDescription);
+      if (!description) row.error(COL.msDescription, 'Milestone Description is required');
 
-    valid.push({
-      rowNumber,
+      const amountResult = parseAmount(row.value(COL.msAmount));
+      let amount = 0;
+      if ('error' in amountResult) row.error(COL.msAmount, amountResult.error);
+      else if (amountResult.num <= 0) row.error(COL.msAmount, 'Milestone Amount must be greater than 0');
+      else amount = amountResult.num;
+
+      const recognition = parseDate(row.value(COL.recognitionDate));
+      if ('error' in recognition) {
+        row.error(COL.recognitionDate, recognition.error === 'Date is required' ? 'Recognition Month is required' : recognition.error);
+      }
+      let realizationDate = '';
+      if (row.get(COL.realizationDate)) {
+        const realization = parseDate(row.value(COL.realizationDate));
+        if ('error' in realization) row.error(COL.realizationDate, realization.error);
+        else if ('iso' in recognition && realization.iso.slice(0, 7) < recognition.iso.slice(0, 7)) {
+          row.error(COL.realizationDate, 'Realization Date cannot be before the recognition date');
+        } else if ('iso' in recognition && realization.iso < recognitionDateOf(recognition.iso)) {
+          row.error(COL.realizationDate, `Realization Date cannot be before the recognition date (${recognitionDateOf(recognition.iso)}, the last Friday of the recognition month)`);
+        } else realizationDate = realization.iso;
+      } else if ('iso' in recognition) {
+        if (creditDays === undefined) {
+          row.error(COL.realizationDate, 'Realization Date is required: no credit period is set for this site or customer');
+        } else {
+          realizationDate = defaultRealizationDate(recognition.iso, creditDays);
+        }
+      }
+
+      const forecastMilestoneId = row.get(COL.forecastMilestoneId).toUpperCase() || undefined;
+      if (forecastMilestoneId) {
+        if (!forecastRaw) row.error(COL.forecastMilestoneId, 'Fill in Link Forecast ID for the forecast holding this milestone');
+        else if (forecast && !(forecast.revenueEntries || []).some((entry) => entry.milestoneId === forecastMilestoneId)) {
+          row.error(COL.forecastMilestoneId, `Milestone ${forecastMilestoneId} is not on forecast ${forecast.forecastId}`);
+        } else if (usedInSow.has(forecastMilestoneId)) {
+          row.error(COL.forecastMilestoneId, 'Each forecast milestone can only be linked once per SoW');
+        } else if (takenMilestones.has(forecastMilestoneId)) {
+          row.error(COL.forecastMilestoneId, `Milestone ${forecastMilestoneId} is already linked to a SoW`);
+        }
+        usedInSow.add(forecastMilestoneId);
+      }
+
+      return {
+        description,
+        amount,
+        recognitionDate: 'iso' in recognition ? recognitionDateOf(recognition.iso) : '',
+        realizationDate,
+        forecastMilestoneId,
+      };
+    });
+
+    const failures = groupFailures(group, COL.title);
+    if (failures.length) {
+      result.failed.push(...failures);
+      return;
+    }
+
+    // Accepted: its forecast milestones are no longer free for later SOWs in the file.
+    usedInSow.forEach((id) => takenMilestones.add(id));
+    result.valid.push({
+      rows: group,
       payload: {
         entityId: entity!._id,
         customerId: customer!._id,
         plantId: plant!._id,
-        title: get(COL.title),
-        description: get(COL.description) || undefined,
+        title: first.get(COL.title),
+        description: first.get(COL.description) || undefined,
         sowDate,
         status,
-        milestones: [{
-          description: get(COL.msDescription),
-          amount,
-          recognitionDate,
-          realizationDate,
-          forecastMilestoneId,
-        }],
-        forecastId,
-        autoCreateForecast: !forecastId, // no explicit link → auto-create one
-        notes: get(COL.notes) || undefined,
+        currency: currencyRaw ? currency : undefined,
+        milestones,
+        forecastId: forecast?._id,
+        autoCreateForecast: !forecast, // no explicit link → auto-create one
+        notes: first.get(COL.notes) || undefined,
       },
     });
   });
 
-  return { valid, failed, totalDataRows };
-}
-
-// ── 3. Server-rejected row → commented error row ────────────────────────────────
-
-export function payloadToFailedRow(payload: CreateSOWPayload, ref: SowRefData, message: string): FailedRow {
-  const entity = ref.entities.find((e) => e._id === payload.entityId);
-  const customer = ref.customers.find((c) => c._id === payload.customerId);
-  const plant = ref.plants.find((p) => p._id === payload.plantId);
-  const forecast = ref.forecasts.find((f) => f._id === payload.forecastId);
-  const m = payload.milestones[0];
-  return {
-    values: [
-      entity?.entityCode ?? '', customer?.code ?? '', plant?.plantCode ?? '',
-      payload.title, payload.description ?? '',
-      payload.status ? SOW_STATUS_LABELS[payload.status] : '',
-      payload.sowDate ?? '',
-      m?.description ?? '', m?.amount ?? 0, m?.recognitionDate ?? '',
-      m?.realizationDate ?? '', forecast?.forecastId ?? '',
-      m?.forecastMilestoneId ?? '', payload.notes ?? '',
-    ],
-    errors: [{ col: COL.title, message }],
-  };
+  return result;
 }
 
 export const buildSowErrorWorkbook = (ref: SowRefData, failed: FailedRow[]): Promise<Blob> =>
@@ -280,7 +321,7 @@ export const buildSowErrorWorkbook = (ref: SowRefData, failed: FailedRow[]): Pro
 // ── 4. Export ───────────────────────────────────────────────────────────────────
 
 const EXPORT_HEADERS = [
-  'SOW ID', 'SOW Date', 'Entity', 'Customer', 'Site', 'Title', 'Status', 'Currency',
+  'SoW ID', 'SoW Date', 'Entity', 'Customer', 'Site', 'Title', 'Status', 'Currency',
   'Milestone No.', 'Milestone Description', 'Recognition Date', 'Realization Date', 'FY',
   'Amount', 'Forecast', 'Forecast Milestone ID', 'Total Value', 'Signed Value', 'Created',
 ];
@@ -289,7 +330,7 @@ export async function exportSows(sows: SOW[]): Promise<Blob> {
   const Excel = await loadExcelJS();
   const wb = new Excel.Workbook();
   wb.creator = 'Vegam Revenue Management';
-  const ws = wb.addWorksheet('SOWs');
+  const ws = wb.addWorksheet('SoWs');
   setupSheet(ws, EXPORT_HEADERS, [16, 14, 18, 24, 22, 36, 18, 10, 24, 30, 18, 18, 12, 14, 18, 28, 14, 14, 12]);
 
   sows.forEach((s) => {

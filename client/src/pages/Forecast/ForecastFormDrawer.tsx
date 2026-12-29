@@ -3,7 +3,7 @@ import {
   Drawer, Form, Input, Select, Button, Typography, Divider, Tag, DatePicker,
   InputNumber, Table, Space, message, Alert, Grid, Popconfirm, Tooltip, Modal,
 } from 'antd';
-import { PlusOutlined, DeleteOutlined } from '@ant-design/icons';
+import { PlusOutlined, DeleteOutlined, EditOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { Dayjs } from 'dayjs';
 import { forecastsApi, CreateForecastPayload } from '@/api/forecasts';
@@ -14,7 +14,7 @@ import {
   ForecastMilestoneBreakdown, ForecastMilestoneBreakdownItem, ForecastMilestoneStage, SOW,
 } from '@/types';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
-import { realizationAfterRecognitionChange } from '@/utils/creditPeriod';
+import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE } from '@/constants/theme';
@@ -136,6 +136,7 @@ function RevenueEntryCard({ row, index, currency, updateEntry, removeEntry }: Re
           <DatePicker
             picker="month"
             value={row.realizationDate}
+            disabledDate={disableBeforeRecognition(row.recognitionMonth, 'month')}
             format="MMM YYYY"
             style={{ width: '100%' }}
             onChange={(value) => updateEntry(index, 'realizationDate', value)}
@@ -746,6 +747,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
         <DatePicker
           picker="month"
           value={row.realizationDate}
+          disabledDate={disableBeforeRecognition(row.recognitionMonth, 'month')}
           format="MMM YYYY"
           style={{ width: '100%' }}
           onChange={(value) => updateEntry(row.index, 'realizationDate', value)}
@@ -847,6 +849,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
           <DatePicker
             picker="month"
             value={editingBreakdown.realizationMonth}
+            disabledDate={disableBeforeRecognition(editingBreakdown.recognitionMonth, 'month')}
             format="MMM YYYY"
             onChange={(month) => setEditingBreakdown({ ...editingBreakdown, realizationMonth: month })}
           />
@@ -944,36 +947,45 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
               >
                 Link
               </Button>
-              <Button
-                size="small"
-                disabled={!!editingBreakdown || !!savingBreakdownKey}
-                onClick={() => beginBreakdownEdit(row)}
-              >
-                Edit
-              </Button>
-              <Popconfirm
-                title="Delete this milestone?"
-                description="The Forecast milestone row will be removed."
-                onConfirm={() => void deleteBreakdownRow(row)}
-                okText="Delete"
-                okButtonProps={{ danger: true, loading: isBusy }}
-              >
-                <Button size="small" danger disabled={!!editingBreakdown || !!savingBreakdownKey}>
-                  Delete
-                </Button>
-              </Popconfirm>
+              <Tooltip title="Edit">
+                <Button
+                  size="small"
+                  icon={<EditOutlined />}
+                  disabled={!!editingBreakdown || !!savingBreakdownKey}
+                  onClick={() => beginBreakdownEdit(row)}
+                />
+              </Tooltip>
+              <Tooltip title="Delete">
+                <span>
+                  <Popconfirm
+                    title="Delete this milestone?"
+                    description="The Forecast milestone row will be removed."
+                    onConfirm={() => void deleteBreakdownRow(row)}
+                    okText="Delete"
+                    okButtonProps={{ danger: true, loading: isBusy }}
+                  >
+                    <Button
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      disabled={!!editingBreakdown || !!savingBreakdownKey}
+                    />
+                  </Popconfirm>
+                </span>
+              </Tooltip>
             </Space>
           );
         }
         return (
           <Space size={4}>
-            <Button
-              size="small"
-              disabled={!!editingBreakdown || !!savingBreakdownKey}
-              onClick={() => beginBreakdownEdit(row)}
-            >
-              {row.stage === 'invoiced' ? 'Edit dates' : 'Edit'}
-            </Button>
+            <Tooltip title={row.stage === 'invoiced' ? 'Edit dates' : 'Edit'}>
+              <Button
+                size="small"
+                icon={<EditOutlined />}
+                disabled={!!editingBreakdown || !!savingBreakdownKey}
+                onClick={() => beginBreakdownEdit(row)}
+              />
+            </Tooltip>
             <Tooltip title={deleteBlockedReason}>
               <span>
                 <Popconfirm
@@ -1011,7 +1023,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
       open={open}
       onClose={onClose}
       maskClosable={false}
-      width={isMobile ? '100%' : 680}
+      width={isMobile ? '100%' : isEdit ? '92vw' : 680}
       destroyOnHidden
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1030,62 +1042,60 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
     >
       <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional">
 
-        {/* ── Selling Entity ──────────────────────────────────────────── */}
-        <SectionLabel>Selling Entity</SectionLabel>
+        <SectionLabel>Entity, Customer & Site</SectionLabel>
+        {/* Side by side on wide screens to keep this section short. */}
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr 1fr', columnGap: 12 }}>
+          <Form.Item
+            name="entityId"
+            label="Business Entity"
+            rules={[{ required: true, message: 'Select the entity raising this forecast' }]}
+          >
+            <Select
+              placeholder={entities.length === 0 ? 'No entities configured — add one in Administration' : 'Select entity'}
+              disabled={entities.length === 0}
+              options={entities.map((e) => ({
+                value: e._id,
+                label: (
+                  <span>
+                    {e.name}
+                    <span style={{ color: COLORS.textSecondary, fontSize: FONT_SIZE.xs, marginLeft: 6 }}>({e.entityCode})</span>
+                  </span>
+                ),
+              }))}
+            />
+          </Form.Item>
 
-        <Form.Item
-          name="entityId"
-          label="Business Entity"
-          rules={[{ required: true, message: 'Select the entity raising this forecast' }]}
-          extra="The legal entity in your organisation providing the service or product"
-        >
-          <Select
-            placeholder={entities.length === 0 ? 'No entities configured — add one in Administration' : 'Select entity'}
-            disabled={entities.length === 0}
-            options={entities.map((e) => ({
-              value: e._id,
-              label: (
-                <span>
-                  {e.name}
-                  <span style={{ color: COLORS.textSecondary, fontSize: FONT_SIZE.xs, marginLeft: 6 }}>({e.entityCode})</span>
-                </span>
-              ),
-            }))}
-          />
-        </Form.Item>
 
-        {/* ── Customer & Site ─────────────────────────────────────────── */}
-        <SectionLabel>Customer & Site</SectionLabel>
+          <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Select a customer' }]}>
+            <Select
+              showSearch
+              placeholder="Select customer"
+              disabled={isEdit}
+              options={customers.map((c) => ({ value: c._id, label: c.displayName || c.name }))}
+              filterOption={(input, option) =>
+                String(option?.label).toLowerCase().includes(input.toLowerCase())
+              }
+              onChange={(id) => {
+                setSelectedCustomerId(id);
+                setSelectedPlantId('');
+                form.setFieldValue('plantId', undefined);
+              }}
+            />
+          </Form.Item>
 
-        <Form.Item name="customerId" label="Customer" rules={[{ required: true, message: 'Select a customer' }]}>
-          <Select
-            showSearch
-            placeholder="Select customer"
-            disabled={isEdit}
-            options={customers.map((c) => ({ value: c._id, label: c.displayName || c.name }))}
-            filterOption={(input, option) =>
-              String(option?.label).toLowerCase().includes(input.toLowerCase())
-            }
-            onChange={(id) => {
-              setSelectedCustomerId(id);
-              setSelectedPlantId('');
-              form.setFieldValue('plantId', undefined);
-            }}
-          />
-        </Form.Item>
-
-        <Form.Item name="plantId" label="Site" rules={[{ required: true, message: 'Select a site' }]}>
-          <Select
-            showSearch
-            placeholder="Select site"
-            disabled={isEdit || !selectedCustomerId}
-            options={plants.map((p) => ({ value: p._id, label: `${p.plantName} (${p.plantCode})` }))}
-            filterOption={(input, option) =>
-              String(option?.label).toLowerCase().includes(input.toLowerCase())
-            }
-            onChange={(id) => setSelectedPlantId(id)}
-          />
-        </Form.Item>
+          <Form.Item name="plantId" label="Site" rules={[{ required: true, message: 'Select a site' }]}>
+            <Select
+              showSearch
+              placeholder="Select site"
+              disabled={isEdit || !selectedCustomerId}
+              options={plants.map((p) => ({ value: p._id, label: `${p.plantName} (${p.plantCode})` }))}
+              filterOption={(input, option) =>
+                String(option?.label).toLowerCase().includes(input.toLowerCase())
+              }
+              onChange={(id) => setSelectedPlantId(id)}
+            />
+          </Form.Item>
+        </div>
 
         {selectedPlantId && (
           <Alert
@@ -1124,7 +1134,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
           <Input placeholder="e.g. Annual SFS deployment and services engagement" maxLength={200} />
         </Form.Item>
 
-        <div style={{ display: 'flex', gap: 12 }}>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           <Form.Item
             name="forecastDate"
             label="Forecast Date"
@@ -1271,6 +1281,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
                 <DatePicker
                   picker="month"
                   value={newMilestoneRealizationMonth}
+                  disabledDate={disableBeforeRecognition(newMilestoneRecognitionMonth, 'month')}
                   format="MMM YYYY"
                   style={{ width: '100%' }}
                   onChange={setNewMilestoneRealizationMonth}
