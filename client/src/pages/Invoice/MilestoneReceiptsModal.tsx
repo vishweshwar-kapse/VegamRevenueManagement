@@ -3,6 +3,7 @@ import { Modal, Button, DatePicker, InputNumber, Input, Typography, Tooltip, Ale
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { COLORS, FONT_SIZE } from '@/constants/theme';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -147,12 +148,12 @@ export default function MilestoneReceiptsModal({ open, title, currency, invoiced
       </Button>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <Text style={{ fontSize: FONT_SIZE.sm }}>Invoiced: <strong>{invoicedAmount.toLocaleString()}</strong></Text>
+        <Text style={{ fontSize: FONT_SIZE.sm }}>Invoiced: <strong>{invoicedAmount.toLocaleString(undefined, AMOUNT_FORMAT)}</strong></Text>
         <Text style={{ fontSize: FONT_SIZE.sm }}>
-          Received: <strong style={{ color: COLORS.success }}>{total.toLocaleString()}</strong>
+          Received: <strong style={{ color: COLORS.success }}>{total.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
         </Text>
         <Text style={{ fontSize: FONT_SIZE.sm }}>
-          Still to receive: <strong>{Math.max(left, 0).toLocaleString()}</strong>
+          Still to receive: <strong>{Math.max(left, 0).toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
         </Text>
       </div>
 
@@ -172,7 +173,7 @@ export default function MilestoneReceiptsModal({ open, title, currency, invoiced
           type="error"
           showIcon
           style={{ marginTop: 12 }}
-          message={`Receipts add up to more than the invoiced amount (${currency} ${invoicedAmount.toLocaleString()}).`}
+          message={`Receipts add up to more than the invoiced amount (${currency} ${invoicedAmount.toLocaleString(undefined, AMOUNT_FORMAT)}).`}
         />
       )}
     </Modal>

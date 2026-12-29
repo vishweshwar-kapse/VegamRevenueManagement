@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
   Button, Table, Tag, Space, Tooltip, message, Typography, Empty,
 } from 'antd';
@@ -22,7 +23,7 @@ export default function SitesTab({ customerId }: Props) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingPlant, setEditingPlant] = useState<CustomerPlant | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['plants', customerId],
     queryFn: () => customerPlantsApi.listByCustomer(customerId),
   });
@@ -125,6 +126,9 @@ export default function SitesTab({ customerId }: Props) {
       ),
     },
   ];
+
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="sites" onRetry={() => refetch()} />;
 
   return (
     <div>

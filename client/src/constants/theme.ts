@@ -33,6 +33,11 @@ export const FORECAST_STATUS_COLORS: Record<ForecastStatus, string> = {
   forecast_cancelled:            'red',
 };
 
+/** Full form of a status label that is abbreviated, shown on hover. */
+export const FORECAST_STATUS_FULL_FORMS: Partial<Record<ForecastStatus, string>> = {
+  fc_partial_projected_signed: 'Forecast Projected / Signed: some milestones are still at Forecast or SoW, others are on a PO or invoice',
+};
+
 export const FORECAST_STATUS_LABELS: Record<ForecastStatus, string> = {
   forecast_projected:            'Forecast Projected',
   fc_partial_projected_signed:   'FC Projected / Signed',

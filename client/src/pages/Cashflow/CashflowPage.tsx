@@ -731,6 +731,9 @@ export default function CashflowPage() {
     }),
   ];
 
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="the cashflow" onRetry={() => refetch()} />;
+
   return (
     <div>
       <div style={{ marginBottom: 20 }}>

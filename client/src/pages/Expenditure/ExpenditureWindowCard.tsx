@@ -17,7 +17,7 @@ export default function ExpenditureWindowCard({ currency }: { currency?: string 
   const [direction, setDirection] = useState<'past' | 'next'>('next');
   const [months, setMonths] = useState(6);
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, refetch, isPlaceholderData } = useQuery({
     // Under 'expenses' so adding or reducing a month refreshes this total too.
     queryKey: ['expenses', 'window', direction, months, currency],
     queryFn: () => expensesApi.window(direction, months, currency),
@@ -69,7 +69,8 @@ export default function ExpenditureWindowCard({ currency }: { currency?: string 
       ) : isLoading || !result ? (
         <Skeleton active paragraph={{ rows: 1 }} />
       ) : (
-        <>
+        // Dimmed while other months load over the previous figures.
+        <div style={{ opacity: isPlaceholderData ? 0.5 : 1, transition: 'opacity 0.2s' }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <Text style={{ fontSize: 20, fontWeight: 700 }}>
               {result.currency} {fmt(result.total)}
@@ -87,7 +88,7 @@ export default function ExpenditureWindowCard({ currency }: { currency?: string 
             />
           )}
           <EstimatedRateNote details={result.conversion.estimated} style={{ marginTop: 6 }} />
-        </>
+        </div>
       )}
     </Card>
   );

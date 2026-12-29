@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Button, Card, Select, Space, Table, Tabs, Typography, message } from 'antd';
 import { BarChartOutlined, DownloadOutlined } from '@ant-design/icons';
@@ -101,7 +102,7 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
     ];
   })();
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, refetch, isPlaceholderData } = useQuery({
     queryKey: ['reports', kind, fy, displayCurrency, siteFilter],
     queryFn: () => config.fetch(fy, displayCurrency, siteFilter),
     placeholderData: (previous) => previous,
@@ -263,7 +264,7 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
         {config.description}
       </Text>
 
-      {isError && <Alert type="error" showIcon style={{ marginBottom: 12 }} message="Could not load the report" />}
+      {isError && <QueryError what="the report" onRetry={() => refetch()} />}
       {!!report?.conversion.missing.length && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }}
           message={`Some amounts are left out: no conversion rate is maintained for ${report.conversion.missing.join(', ')}.`} />
@@ -284,11 +285,14 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
         rowKey="key"
         expandable={{ expandedRowKeys: expandedKeys, onExpandedRowsChange: (keys) => setExpandedKeys([...keys]) }}
         rowClassName={(row) => (row.isSite ? 'report-site-row' : '')}
-        loading={isLoading}
+        // Also while another year, currency or site loads over the previous figures.
+        loading={isLoading || isPlaceholderData}
         pagination={false}
         size="small"
         scroll={{ x: 900 }}
-        locale={{ emptyText: `No ${kind === 'revenue' ? 'revenue' : 'cash receipts'} for ${fy}` }}
+        locale={{ emptyText: isError && !data
+          ? 'The report could not be loaded. Press Retry above.'
+          : `No ${kind === 'revenue' ? 'revenue' : 'cash receipts'} for ${fy}` }}
         summary={() => report?.rows.length ? (
           <Table.Summary fixed>
             <Table.Summary.Row style={{ background: '#fafafa' }}>

@@ -6,7 +6,9 @@ import { invoicesApi } from '@/api/invoices';
 import { posApi } from '@/api/pos';
 import { sowsApi } from '@/api/sows';
 import { COLORS, FONT_SIZE } from '@/constants/theme';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { AllocationFigure, MilestoneDetails, invoiceMilestoneColumns, sowMilestoneDetails } from './milestoneTable';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -46,6 +48,8 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
   const [rows, setRows] = useState<AllocationRow[]>([]);
   // Milestones open for editing, with the amount to restore on Cancel.
   const [editing, setEditing] = useState<Record<string, number>>({});
+  const { markDirty, confirmClose } = useUnsavedChanges(open, invoice?._id);
+  const closeDrawer = () => confirmClose(onClose, Object.keys(editing).length > 0);
   // Amounts are fixed once issued. Only an invoice issued without a milestone split
   // (e.g. from bulk upload) can still be given one.
   const isEditable = !!invoice && invoice.lineItems.some((line) => !line.milestoneAllocations?.length);
@@ -225,9 +229,9 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
           size="small"
           value={value}
           style={{ width: '100%' }}
-          onChange={(next) => updateAllocation(row.poId, row.sowId, row.sowMilestoneId, next ?? 0)}
+          onChange={(next) => { markDirty(); updateAllocation(row.poId, row.sowId, row.sowMilestoneId, next ?? 0); }}
         />
-      ) : value.toLocaleString(),
+      ) : value.toLocaleString(undefined, AMOUNT_FORMAT),
     },
     {
       title: `Received Amount (${currency})`,
@@ -236,7 +240,7 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
       width: 120,
       fixed: pinned,
       align: 'right' as const,
-      render: (value: number) => value.toLocaleString(),
+      render: (value: number) => value.toLocaleString(undefined, AMOUNT_FORMAT),
     },
     ...(isEditable ? [{
       title: '',
@@ -264,7 +268,8 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
     <Drawer
       title={`${isEditable ? 'Allocate SoW Milestones' : 'SoW Milestones'}: ${invoice?.invoiceNumber ?? ''}`}
       open={open}
-      onClose={onClose}
+      onClose={closeDrawer}
+      maskClosable={false}
       width={isMobile ? '100%' : '92vw'}
       destroyOnHidden
       footer={
@@ -273,10 +278,10 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
             type={isEditable && hasAllocationErrors ? 'danger' : 'secondary'}
             style={{ fontSize: FONT_SIZE.sm }}
           >
-            Allocated: <strong>{currency} {assignedTotal.toLocaleString()}</strong> / {currency} {invoiceAmount.toLocaleString()}
+            Allocated: <strong>{currency} {assignedTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</strong> / {currency} {invoiceAmount.toLocaleString(undefined, AMOUNT_FORMAT)}
           </Text>
           <Space>
-            <Button onClick={onClose}>{isEditable ? 'Cancel' : 'Close'}</Button>
+            <Button onClick={closeDrawer}>{isEditable ? 'Cancel' : 'Close'}</Button>
             {isEditable && (
               <Button
                 type="primary"
@@ -317,10 +322,10 @@ export default function InvoiceMilestoneAllocationDrawer({ open, invoice, onClos
             </Table.Summary.Cell>
             <Table.Summary.Cell index={invoiceMilestoneColumns.length} />
             <Table.Summary.Cell index={invoiceMilestoneColumns.length + 1} align="right">
-              <Text strong style={{ color: COLORS.primary }}>{assignedTotal.toLocaleString()}</Text>
+              <Text strong style={{ color: COLORS.primary }}>{assignedTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
             </Table.Summary.Cell>
             <Table.Summary.Cell index={invoiceMilestoneColumns.length + 2} align="right">
-              <Text strong style={{ color: COLORS.success }}>{receivedTotal.toLocaleString()}</Text>
+              <Text strong style={{ color: COLORS.success }}>{receivedTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
             </Table.Summary.Cell>
             {isEditable && <Table.Summary.Cell index={invoiceMilestoneColumns.length + 3} />}
           </Table.Summary.Row>

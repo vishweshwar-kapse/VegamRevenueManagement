@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
   Card, Table, Button, Tag, Typography, Space, Tooltip, message, Grid, Empty,
 } from 'antd';
@@ -20,7 +21,7 @@ export default function EntityListPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedEntity, setSelectedEntity] = useState<Entity | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['entities'],
     queryFn: () => entitiesApi.list(),
   });
@@ -118,6 +119,9 @@ export default function EntityListPage() {
       ),
     },
   ];
+
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="entities" onRetry={() => refetch()} />;
 
   return (
     <div>

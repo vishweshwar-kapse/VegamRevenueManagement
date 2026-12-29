@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
   Card, Table, Button, Typography, Space, InputNumber, Select, Popover,
   Popconfirm, Tooltip, Tag, message, Grid, Empty, Input,
@@ -90,12 +91,22 @@ export default function CurrencyRatesPage() {
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [rows, setRows] = useState<RateRow[]>([]);
   const [dirty, setDirty] = useState(false);
+  // Unsaved rates: the browser asks before the tab is closed or reloaded.
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
   const [addCurOpen, setAddCurOpen] = useState(false);
   const [manageCurOpen, setManageCurOpen] = useState(false);
   const [pendingCur, setPendingCur] = useState<string | undefined>();
   const [currencyDrafts, setCurrencyDrafts] = useState<Record<string, string>>({});
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['currency-rates'],
     queryFn: () => currencyRatesApi.get(),
   });
@@ -297,7 +308,7 @@ export default function CurrencyRatesPage() {
 
       const columns: any[] = [
         {
-          title: <Text strong>Currency</Text>,
+          title: <Text strong>1 unit of</Text>,
           dataIndex: 'toCur',
           key: 'toCur',
           width: 130,
@@ -310,7 +321,9 @@ export default function CurrencyRatesPage() {
           width: 140,
           render: (_: unknown, record: { toCur: string }) => {
             const isDiagonal = fromCur === record.toCur;
+            // Each cell is how many column-currency units one row-currency unit is worth.
             return (
+              <Tooltip title={isDiagonal ? undefined : `1 ${record.toCur} = this many ${fromCur}`}>
               <InputNumber
                 value={getCellValue(rows[rowIndex].rates, fromCur, record.toCur) ?? null}
                 onChange={(value) => updateCell(
@@ -323,7 +336,9 @@ export default function CurrencyRatesPage() {
                 step={0.01}
                 controls={false}
                 style={{ width: '100%' }}
+                aria-label={`1 ${record.toCur} in ${fromCur}`}
               />
+              </Tooltip>
             );
           },
         })),
@@ -418,6 +433,9 @@ export default function CurrencyRatesPage() {
     </Space>
   );
 
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="currency rates" onRetry={() => refetch()} />;
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
@@ -457,7 +475,13 @@ export default function CurrencyRatesPage() {
                 description="No months added yet"
               />
             ) : (
-              monthTables
+              <>
+                <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+                  Each row is one unit of that currency; each cell is what it is worth in the column's currency.
+                  For example, the INR cell in the USD row is how many INR one USD buys.
+                </Text>
+                {monthTables}
+              </>
             )}
           </div>
         )}

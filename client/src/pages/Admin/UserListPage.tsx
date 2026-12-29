@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
   Card, Table, Button, Tag, Space, Typography, Tooltip, Breadcrumb,
   message, Badge,
@@ -29,7 +30,7 @@ export default function UserListPage() {
   const [assignOpen, setAssignOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['users'],
     queryFn: () => usersApi.list(),
   });
@@ -129,6 +130,9 @@ export default function UserListPage() {
       ),
     },
   ];
+
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="users" onRetry={() => refetch()} />;
 
   return (
     <div>

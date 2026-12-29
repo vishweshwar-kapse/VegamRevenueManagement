@@ -15,11 +15,14 @@ export function fmtWhole(value: number, currency?: string): string {
   return `${prefix}${rounded.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
+/** Number format for amounts outside the dashboard: always two decimal places. */
+export const AMOUNT_FORMAT: Intl.NumberFormatOptions = {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+};
+
 export function fmt(value: number, currency?: string): string {
   const prefix = currency ? `${currency} ` : '';
   const n = Number.isFinite(value) ? value : 0;
-  return `${prefix}${n.toLocaleString(undefined, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  })}`;
+  return `${prefix}${n.toLocaleString(undefined, AMOUNT_FORMAT)}`;
 }

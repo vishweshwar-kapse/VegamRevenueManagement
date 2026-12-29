@@ -287,7 +287,7 @@ export default function POPage() {
       dataIndex: 'poDate',
       key: 'poDate',
       width: 110,
-      render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YY')}</Text>,
+      render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YYYY')}</Text>,
     },
     {
       title: 'Status',

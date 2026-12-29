@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
   Alert, Button, Card, Typography, Select, Table, Space, Modal, InputNumber, Input, Tooltip, Popover, message,
 } from 'antd';
@@ -99,7 +100,7 @@ export default function ExpenditurePage() {
     localStorage.setItem('dashboard-currency', value);
   };
 
-  const { data: listData, isLoading } = useQuery({
+  const { data: listData, isLoading, isError, refetch } = useQuery({
     queryKey: ['expenses', fy, displayCurrency],
     queryFn: () => expensesApi.list(startYear, startYear + 1, displayCurrency),
     enabled: !!displayCurrency,
@@ -118,7 +119,7 @@ export default function ExpenditurePage() {
       month,
       year,
       short: dayjs(date).format('MMM YYYY'),
-      label: dayjs(date).format('MMMM YYYY'),
+      label: dayjs(date).format('MMM YYYY'),
       expense,
       total: expense?.totalAmount || 0,
     };
@@ -229,6 +230,9 @@ export default function ExpenditurePage() {
         : null),
     },
   ];
+
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !listData) return <QueryError what="expenditure" onRetry={() => refetch()} />;
 
   return (
     <div>

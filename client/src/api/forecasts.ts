@@ -1,6 +1,7 @@
 import apiClient from './client';
 import {
   Forecast, ForecastStatus, ForecastDistribution, ApiResponse, DashboardSummary, DashboardCashflow,
+  AlertTracking, AlertTrackingStatus,
   ForecastMilestoneBreakdown,
   ForecastMilestoneStatus,
 } from '@/types';
@@ -77,4 +78,7 @@ export const dashboardApi = {
     apiClient.get<ApiResponse<DashboardSummary>>('/dashboard/summary', { params: { fy, currency } }),
   cashflow: (direction: 'past' | 'next', months: number, currency?: string) =>
     apiClient.get<ApiResponse<DashboardCashflow>>('/dashboard/cashflow', { params: { direction, months, currency } }),
+  /** Set an Action Required alert's status (with the records it covers now) and/or add a comment. */
+  updateAlert: (key: string, body: { status?: AlertTrackingStatus; items?: string[]; comment?: string }) =>
+    apiClient.put<ApiResponse<AlertTracking>>(`/dashboard/alerts/${encodeURIComponent(key)}`, body),
 };

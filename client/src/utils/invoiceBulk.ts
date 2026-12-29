@@ -7,6 +7,7 @@ import {
 } from './excelBulk';
 import { idOf, headersMatch, OLD_TEMPLATE_MESSAGE, readDataRows, BulkParseResult } from './bulkRules';
 import { defaultPayByDate } from './creditPeriod';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 /**
  * Bulk upload for Invoices. One spreadsheet row = one draft invoice billing one
@@ -234,7 +235,7 @@ export async function parseAndValidate(file: File, ref: InvoiceRefData): Promise
       }).sort((a, b) => a.recognitionDate.localeCompare(b.recognitionDate));
       const available = round2(candidates.reduce((sum, item) => sum + item.available, 0));
       if (amount > available + 0.01) {
-        row.error(COL.amount, `More than is still to be invoiced on PO "${poNumber}" (${po.currency} ${available.toLocaleString()})`);
+        row.error(COL.amount, `More than is still to be invoiced on PO "${poNumber}" (${po.currency} ${available.toLocaleString(undefined, AMOUNT_FORMAT)})`);
       } else {
         let left = amount;
         candidates.forEach((item) => {

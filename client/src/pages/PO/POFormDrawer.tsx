@@ -1,24 +1,26 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Drawer, Form, Input, Select, Button, Typography, Divider, Tag,
-  InputNumber, Table, Space, message, Alert, Grid, Upload, DatePicker,
+  InputNumber, Table, Space, message, Alert, Grid, Upload, DatePicker, Modal,
 } from 'antd';
 import { UploadOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { Dayjs } from 'dayjs';
-import { posApi, CreatePOPayload } from '@/api/pos';
+import { posApi, CreatePOPayload, UpdatePOPayload } from '@/api/pos';
 import { sowsApi } from '@/api/sows';
 import { forecastsApi } from '@/api/forecasts';
 import { PO, POStatus, SOW, Customer } from '@/types';
 import type { ForecastMilestoneBreakdownItem } from '@/types';
 import { useAuthStore } from '@/store/authStore';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import { allocatePOValue, AllocationRow } from '@/utils/poAllocation';
 import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE, PO_STATUS_OPTIONS, PO_STATUS_DESCRIPTIONS } from '@/constants/theme';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -102,6 +104,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
   const [linkedSOWIds, setLinkedSOWIds] = useState<string[]>([]);
   const [dateEdits, setDateEdits] = useState<Record<string, MilestoneDates>>({});
   const [uploadFiles, setUploadFiles] = useState<UploadFile[]>([]);
+  const { markDirty, confirmClose } = useUnsavedChanges(open, po?._id);
 
   const poValue = Form.useWatch('poValue', form) ?? 0;
 
@@ -120,14 +123,22 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
     enabled: open && !!selectedCustomerId,
   });
   const availableSOWs: SOW[] = useMemo(() => (sowsData?.data as any)?.data || [], [sowsData]);
+  // Every SoW seen while the drawer is open, so SoWs linked before a customer
+  // change are still shown (with a warning) instead of being dropped.
+  const seenSOWsRef = useRef(new Map<string, SOW>());
   const sowById = useMemo(() => {
-    const m = new Map<string, SOW>();
-    availableSOWs.forEach((s) => m.set(s._id, s));
-    return m;
-  }, [availableSOWs]);
+    if (!open) seenSOWsRef.current = new Map();
+    availableSOWs.forEach((s) => seenSOWsRef.current.set(s._id, s));
+    return new Map(seenSOWsRef.current);
+  }, [availableSOWs, open]);
   const selectedSOWs = useMemo(
     () => linkedSOWIds.map((id) => sowById.get(id)).filter((sow): sow is SOW => !!sow),
     [linkedSOWIds, sowById],
+  );
+  // Linked SoWs of another customer, or of another site when a site is chosen.
+  const mismatchedSOWs = selectedSOWs.filter((sow) =>
+    (!!selectedCustomerId && getId(sow.customerId as any) !== selectedCustomerId)
+    || (!!selectedPlantId && (!sow.plantId || getId(sow.plantId as any) !== selectedPlantId))
   );
   const sowCurrencyOf = (sow: SOW): string => sow.currency || defaultCurrency;
   // A PO is in the currency of its SoWs (all one currency), like its invoices.
@@ -244,8 +255,10 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
 
   // ── Milestone rows ──────────────────────────────────────────────────────────
 
-  const updateMilestoneDates = (milestoneId: string, dates: MilestoneDates) =>
+  const updateMilestoneDates = (milestoneId: string, dates: MilestoneDates) => {
+    markDirty();
     setDateEdits((prev) => ({ ...prev, [milestoneId]: { ...prev[milestoneId], ...dates } }));
+  };
 
   const allocatedTotal = allocations.reduce((s, a) => s + (a.amount || 0), 0);
   const allocationMismatch = poValue > 0 && allocatedTotal !== poValue;
@@ -296,7 +309,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
   // ── Mutation ────────────────────────────────────────────────────────────────
 
   const mutation = useMutation({
-    mutationFn: async ({ payload, dateChanges }: { payload: CreatePOPayload; dateChanges: MilestoneDateChange[] }) => {
+    mutationFn: async ({ payload, dateChanges }: { payload: UpdatePOPayload; dateChanges: MilestoneDateChange[] }) => {
       // Dates live on the SOW milestone. Save them first: if one is rejected, the PO
       // is not created yet and saving again is safe.
       for (const { sowId, sowMilestoneId, ...dates } of dateChanges) {
@@ -304,7 +317,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
       }
       const resp = isEdit
         ? await posApi.update(po!._id, payload)
-        : await posApi.create(payload);
+        : await posApi.create(payload as CreatePOPayload);
 
       const savedId = (resp.data as any)?.data?._id;
       const files = uploadFiles.map((f) => f.originFileObj).filter(Boolean) as File[];
@@ -337,16 +350,20 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
       message.error('Link at least one SoW with milestones that other POs have not fully covered');
       return;
     }
-    if (validAllocations.some((allocation) => {
+    const sowsWithoutMilestones = validAllocations.filter((allocation) => {
       const sow = sowById.get(allocation.sowId);
       const milestoneTotal = allocation.milestoneAllocations.reduce((sum, item) => sum + item.amount, 0);
       return !sow?.milestones?.length || Math.abs(milestoneTotal - allocation.amount) > 0.01;
-    })) {
-      message.error('Every linked SoW must have milestones for this PO to cover');
+    });
+    if (sowsWithoutMilestones.length > 0) {
+      const names = sowsWithoutMilestones.map((allocation) => sowById.get(allocation.sowId)?.sowId || allocation.sowId);
+      message.error(`Every linked SoW must have milestones for this PO to cover. Check: ${names.join(', ')}`, 8);
       return;
     }
 
-    const payload: CreatePOPayload = {
+    const payload: UpdatePOPayload = {
+      // The status is only chosen when editing (Cancelled, or Received to reinstate).
+      ...(isEdit ? { status: values.status } : {}),
       poNumber: values.poNumber,
       customerId: values.customerId,
       plantId: values.plantId || undefined,
@@ -357,8 +374,10 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
     };
 
     const changedRows = milestoneRows.filter((row) => !!dateEdits[row.sowMilestoneId]);
-    if (changedRows.some((row) => !row.recognitionDate || !row.realizationDate)) {
-      message.error('Set both the recognition and realization month for each milestone you changed');
+    const incompleteDateRows = changedRows.filter((row) => !row.recognitionDate || !row.realizationDate);
+    if (incompleteDateRows.length > 0) {
+      const names = incompleteDateRows.map((row) => `${row.sow} ${row.paymentMilestone}${row.description ? ` (${row.description})` : ''}`);
+      message.error(`Set both the recognition and realization month for each milestone you changed. Check: ${names.join('; ')}`, 8);
       return;
     }
     const dateChanges = changedRows.map((row) => ({
@@ -368,6 +387,18 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
       realizationDate: row.realizationDate!.slice(0, 10),
     }));
 
+    // Cancelling is confirmed first, since it changes what the PO counts towards.
+    if (isEdit && values.status === 'cancelled' && po?.status !== 'cancelled') {
+      Modal.confirm({
+        title: `Cancel PO ${po?.poNumber}?`,
+        content: 'Its amount is left out of Revenue Recognized and Cashflow, and the signed values of its SoWs and forecasts are recalculated. A PO with issued invoices cannot be cancelled.',
+        okText: 'Cancel PO',
+        okButtonProps: { danger: true },
+        cancelText: 'Keep PO',
+        onOk: () => mutation.mutate({ payload, dateChanges }),
+      });
+      return;
+    }
     mutation.mutate({ payload, dateChanges });
   };
 
@@ -463,7 +494,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
       key: 'amount',
       width: 150,
       align: 'right' as const,
-      render: (amount: number) => amount.toLocaleString(),
+      render: (amount: number) => amount.toLocaleString(undefined, AMOUNT_FORMAT),
     },
   ];
 
@@ -473,18 +504,18 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
     <Drawer
       title={isEdit ? `Edit PO: ${po?.poNumber}` : 'New PO'}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose)}
       maskClosable={false}
       width={isMobile ? '100%' : '92vw'}
       destroyOnHidden
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>
-            Allocated: <strong>{currency} {allocatedTotal.toLocaleString()}</strong>
-            {poValue > 0 && <> / {currency} {Number(poValue).toLocaleString()}</>}
+            Allocated: <strong>{currency} {allocatedTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
+            {poValue > 0 && <> / {currency} {Number(poValue).toLocaleString(undefined, AMOUNT_FORMAT)}</>}
           </Text>
           <Space>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={() => confirmClose(onClose)}>Cancel</Button>
             <Button type="primary" loading={mutation.isPending} disabled={isCustomerPOsLoading} onClick={() => form.submit()}>
               {isEdit ? 'Save Changes' : 'Create PO'}
             </Button>
@@ -492,7 +523,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
         </div>
       }
     >
-      <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional">
+      <Form form={form} layout="vertical" onFinish={handleFinish} onValuesChange={markDirty} requiredMark="optional">
         <SectionLabel>Customer & Site</SectionLabel>
         {/* Side by side on wide screens to keep this section short. */}
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', columnGap: 12 }}>
@@ -508,9 +539,11 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
               onChange={(id) => {
                 setSelectedCustomerId(id);
                 setSelectedPlantId('');
-                setLinkedSOWIds([]);
-                setDateEdits({});
                 form.setFieldsValue({ plantId: undefined });
+                // Linked SoWs and milestone dates are kept; the user is asked to check them.
+                if (linkedSOWIds.length > 0) {
+                  message.warning('Customer changed. The linked SoWs and their milestones are kept. Check that they belong to this customer.', 6);
+                }
               }}
             />
           </Form.Item>
@@ -527,12 +560,12 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
               }
               onChange={(id) => {
                 setSelectedPlantId(id || '');
-                // Drop linked SoWs that belong to another site.
-                if (id) {
-                  setLinkedSOWIds((current) => current.filter((sowId) => {
-                    const sow = sowById.get(sowId);
-                    return !!sow?.plantId && getId(sow.plantId as any) === id;
-                  }));
+                // Linked SoWs of another site are kept; the user is asked to check them.
+                if (id && linkedSOWIds.some((sowId) => {
+                  const sow = sowById.get(sowId);
+                  return !sow?.plantId || getId(sow.plantId as any) !== id;
+                })) {
+                  message.warning('Site changed. Some linked SoWs are for another site. They are kept: check the SoWs, their milestones and this PO.', 6);
                 }
               }}
             />
@@ -624,8 +657,8 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
           multiple
           beforeUpload={() => false}
           fileList={uploadFiles}
-          onChange={({ fileList }) => setUploadFiles(fileList)}
-          onRemove={(file) => setUploadFiles((prev) => prev.filter((f) => f.uid !== file.uid))}
+          onChange={({ fileList }) => { markDirty(); setUploadFiles(fileList); }}
+          onRemove={(file) => { markDirty(); setUploadFiles((prev) => prev.filter((f) => f.uid !== file.uid)); }}
         >
           <Button icon={<UploadOutlined />}>Select Files (PDF / Word)</Button>
         </Upload>
@@ -642,6 +675,15 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
           You can change the recognition and realization months; they also update the SoW and Forecast.
         </Text>
 
+        {mismatchedSOWs.length > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message="Check the linked SoWs"
+            description={`${mismatchedSOWs.map((sow) => sow.sowId).join(', ')} ${mismatchedSOWs.length === 1 ? 'belongs' : 'belong'} to another customer or site than the one selected. Check the SoW, its milestones and this PO, and remove the SoW if it should not be on this PO.`}
+          />
+        )}
         <Select
           mode="multiple"
           showSearch
@@ -650,9 +692,13 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
           disabled={!selectedCustomerId}
           style={{ width: '100%', marginBottom: 12 }}
           value={linkedSOWIds}
-          onChange={setLinkedSOWIds}
+          onChange={(ids) => { markDirty(); setLinkedSOWIds(ids); }}
           notFoundContent={selectedCustomerId ? 'No SoWs for this site that are linked to a forecast and not on a PO' : undefined}
-          options={selectableSOWs.map((s) => ({
+          options={[
+            ...selectableSOWs,
+            // Linked SoWs of another customer stay listed so they show by name.
+            ...selectedSOWs.filter((s) => !selectableSOWs.some((option) => option._id === s._id)),
+          ].map((s) => ({
             value: s._id,
             searchLabel: `${s.sowId} ${s.title}`.toLowerCase(),
             label: (
@@ -660,7 +706,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
                 <Text code style={{ fontSize: FONT_SIZE.sm }}>{s.sowId}</Text>
                 <span style={{ marginLeft: 6 }}>{s.title}</span>
                 <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, marginLeft: 6 }}>
-                  pending {sowCurrencyOf(s)} {pendingOf(s).toLocaleString()}
+                  pending {sowCurrencyOf(s)} {pendingOf(s).toLocaleString(undefined, AMOUNT_FORMAT)}
                 </Text>
               </span>
             ),
@@ -696,7 +742,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
                   </Table.Summary.Cell>
                   <Table.Summary.Cell index={8} align="right">
                     <Text strong style={{ color: COLORS.primary }}>
-                      {currency} {allocatedTotal.toLocaleString()}
+                      {currency} {allocatedTotal.toLocaleString(undefined, AMOUNT_FORMAT)}
                     </Text>
                   </Table.Summary.Cell>
                 </Table.Summary.Row>
@@ -714,11 +760,11 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
             message="Allocated total does not match the PO value"
             description={
               <Text style={{ fontSize: FONT_SIZE.sm }}>
-                {currency} {allocatedTotal.toLocaleString()} is allocated of a {currency}{' '}
-                {Number(poValue).toLocaleString()} PO
+                {currency} {allocatedTotal.toLocaleString(undefined, AMOUNT_FORMAT)} is allocated of a {currency}{' '}
+                {Number(poValue).toLocaleString(undefined, AMOUNT_FORMAT)} PO
                 {allocatedTotal > poValue
-                  ? ` (${(allocatedTotal - poValue).toLocaleString()} over).`
-                  : ` (${(poValue - allocatedTotal).toLocaleString()} unallocated).`}{' '}
+                  ? ` (${(allocatedTotal - poValue).toLocaleString(undefined, AMOUNT_FORMAT)} over).`
+                  : ` (${(poValue - allocatedTotal).toLocaleString(undefined, AMOUNT_FORMAT)} unallocated).`}{' '}
                 You can still save.
               </Text>
             }

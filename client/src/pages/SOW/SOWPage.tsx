@@ -277,7 +277,7 @@ export default function SOWPage() {
       ),
     },
     {
-      title: <MilestoneStatusTitle label="SoW MS Status" />,
+      title: <MilestoneStatusTitle label="SoW MS Status" fullLabel="SoW Milestone Status" />,
       key: 'milestoneStatus',
       width: 260,
       render: (_: unknown, r: SOW) => (

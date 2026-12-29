@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import { useSearchParams } from 'react-router-dom';
-import { Card, Typography, Row, Col, Table, Tabs, Tag, Tooltip, Alert, Grid, Empty } from 'antd';
+import { Card, Typography, Row, Col, Table, Tabs, Tag, Tooltip, Grid, Empty } from 'antd';
 import { DollarOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
@@ -103,7 +104,7 @@ export default function PaymentPage() {
     return requested && ['overdue', 'partial', 'aging', 'differences'].includes(requested) ? requested : 'overdue';
   });
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['invoices', 'receipts-attention'],
     queryFn: () => invoicesApi.receiptsAttention(),
     staleTime: 0,
@@ -227,6 +228,9 @@ export default function PaymentPage() {
 
   const emptyText = (text: string) => ({ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={text} /> });
 
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="receipts" onRetry={() => refetch()} />;
+
   return (
     <div>
       <div style={{ marginBottom: 20 }}>
@@ -251,7 +255,7 @@ export default function PaymentPage() {
         </Text>
       </div>
 
-      {isError && <Alert type="error" showIcon message="Could not load receipts." style={{ marginBottom: 16 }} />}
+      {isError && <QueryError what="receipts" onRetry={() => refetch()} />}
 
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
         {tiles.map((tile) => (

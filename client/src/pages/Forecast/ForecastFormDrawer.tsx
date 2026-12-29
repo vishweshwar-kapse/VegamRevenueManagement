@@ -14,10 +14,12 @@ import {
   ForecastMilestoneBreakdown, ForecastMilestoneBreakdownItem, ForecastMilestoneStage, ForecastStatus, SOW,
 } from '@/types';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
-import { COLORS, FONT_SIZE, FORECAST_STATUS_LABELS } from '@/constants/theme';
+import { COLORS, FONT_SIZE, FORECAST_STATUS_LABELS, FORECAST_STATUS_FULL_FORMS } from '@/constants/theme';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -182,6 +184,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
     ? forecast.status
     : 'forecast_projected';
   const [editingBreakdown, setEditingBreakdown] = useState<BreakdownDraft | null>(null);
+  const { markDirty, confirmClose } = useUnsavedChanges(open, forecast?._id);
   const [savingBreakdownKey, setSavingBreakdownKey] = useState<string | null>(null);
   const [addMilestoneOpen, setAddMilestoneOpen] = useState(false);
   const [newMilestoneAmount, setNewMilestoneAmount] = useState<number | null>(null);
@@ -305,15 +308,24 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
       message.error('Add at least one dated revenue entry');
       return;
     }
-    if (revenueEntries.some((entry) =>
-      !entry.recognitionMonth || !entry.realizationDate || !entry.amount || entry.amount <= 0
-    )) {
-      message.error('Complete the invoice submission month, realization month, and positive amount for every entry');
+    // Name each incomplete entry (its milestone number, or its row) and what it is missing.
+    const incompleteEntries = revenueEntries.flatMap((entry, index) => {
+      const missing = [
+        !entry.recognitionMonth && 'invoice submission month',
+        !entry.realizationDate && 'realization month',
+        (!entry.amount || entry.amount <= 0) && 'amount above 0',
+      ].filter(Boolean);
+      return missing.length
+        ? [`${entry.milestoneId || `Row ${index + 1} (new)`}: ${missing.join(', ')}`]
+        : [];
+    });
+    if (incompleteEntries.length > 0) {
+      message.error(`Complete the revenue entries. ${incompleteEntries.join('; ')}`, 8);
       return;
     }
     if (hasRevenueEntries && scheduleTotal !== projectionNum) {
       message.error(
-        `Revenue entry total (${currency} ${scheduleTotal.toLocaleString()}) must equal the Projection Value (${currency} ${projectionNum.toLocaleString()})`
+        `Revenue entry total (${currency} ${scheduleTotal.toLocaleString(undefined, AMOUNT_FORMAT)}) must equal the Projection Value (${currency} ${projectionNum.toLocaleString(undefined, AMOUNT_FORMAT)})`
       );
       return;
     }
@@ -336,10 +348,23 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
         amount: entry.amount!,
       }));
     }
+    // Cancelling is confirmed first, since its amounts then drop out of the outlook.
+    if (isEdit && values.status === 'forecast_cancelled' && forecast?.status !== 'forecast_cancelled') {
+      Modal.confirm({
+        title: `Cancel forecast ${forecast?.forecastId}?`,
+        content: 'Its amounts, including those on its SoWs, are left out of Revenue Outlook and Cashflow, and its status no longer follows its milestones. Its SoWs, POs and invoices are not changed. You can reopen it later.',
+        okText: 'Cancel forecast',
+        okButtonProps: { danger: true },
+        cancelText: 'Keep forecast',
+        onOk: () => mutation.mutate(payload),
+      });
+      return;
+    }
     mutation.mutate(payload);
   };
 
   const updateEntry = (index: number, field: 'recognitionMonth' | 'realizationDate' | 'amount', value: Dayjs | number | null) => {
+    markDirty();
     setRevenueEntries((prev) => {
       const next = [...prev];
       next[index] = { ...next[index], [field]: value };
@@ -354,6 +379,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
   };
 
   const addRevenueEntry = () => {
+    markDirty();
     setRevenueEntries((prev) => [
       ...prev,
       {
@@ -366,6 +392,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
   };
 
   const removeRevenueEntry = (index: number) => {
+    markDirty();
     setRevenueEntries((prev) => prev.filter((_, i) => i !== index));
   };
 
@@ -872,7 +899,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
             style={{ width: '100%' }}
             onChange={(value) => setEditingBreakdown({ ...editingBreakdown, amount: value ?? 0 })}
           />
-        ) : <Text strong>{amount.toLocaleString()}</Text>,
+        ) : <Text strong>{amount.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>,
     },
     {
       title: 'Actions',
@@ -1023,18 +1050,18 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
     <Drawer
       title={isEdit ? `Edit Forecast: ${forecast?.forecastId}` : 'New Forecast'}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose, !!editingBreakdown)}
       maskClosable={false}
       width={isMobile ? '100%' : isEdit ? '92vw' : 680}
       destroyOnHidden
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>
-            Allocated: <strong>{currency} {grandTotal.toLocaleString()}</strong>
-            {' / '}Projection: <strong>{currency} {projectionValue.toLocaleString()}</strong>
+            Allocated: <strong>{currency} {grandTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
+            {' / '}Projection: <strong>{currency} {projectionValue.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
           </Text>
           <Space>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={() => confirmClose(onClose, !!editingBreakdown)}>Cancel</Button>
             <Button type="primary" loading={mutation.isPending} onClick={() => form.submit()}>
               {isEdit ? 'Save Changes' : 'Create Forecast'}
             </Button>
@@ -1042,7 +1069,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
         </div>
       }
     >
-      <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional">
+      <Form form={form} layout="vertical" onFinish={handleFinish} onValuesChange={markDirty} requiredMark="optional">
 
         <SectionLabel>Entity, Customer & Site</SectionLabel>
         {/* Side by side on wide screens to keep this section short. */}
@@ -1141,7 +1168,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
             name="forecastDate"
             label="Forecast Date"
             rules={[{ required: true, message: 'Select the Forecast Date' }]}
-            style={{ flex: 1 }}
+            style={{ width: 150 }}
           >
             <DatePicker format="DD MMM YYYY" style={{ width: '100%' }} />
           </Form.Item>
@@ -1149,27 +1176,28 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
           <Form.Item
             name="status"
             label="Status"
-            style={{ flex: 1 }}
+            style={{ width: 230 }}
             initialValue="forecast_projected"
             tooltip="Set from the milestones: Projected while all are at Forecast or SoW, Signed once all are on a PO or invoice, FC Projected / Signed in between. Only Cancelled is chosen by hand."
           >
             <Select
               options={[
-                { value: automaticStatus, label: `${FORECAST_STATUS_LABELS[automaticStatus]} (automatic)` },
+                { value: automaticStatus, label: `${FORECAST_STATUS_LABELS[automaticStatus]} (automatic)`, title: FORECAST_STATUS_FULL_FORMS[automaticStatus] },
                 { value: 'forecast_cancelled', label: FORECAST_STATUS_LABELS.forecast_cancelled },
               ]}
             />
           </Form.Item>
-        </div>
 
-        <Form.Item
-          name="projection"
-          label="Projection Value"
-          rules={[{ required: true, message: 'Projection Value is required' }]}
-          extra={`Total projected revenue for this forecast in ${currency}`}
-        >
-          <InputNumber min={0} precision={0} style={{ width: '100%' }} />
-        </Form.Item>
+          <Form.Item
+            name="projection"
+            label="Projection Value"
+            rules={[{ required: true, message: 'Projection Value is required' }]}
+            tooltip={`Total projected revenue for this forecast in ${currency}`}
+            style={{ width: 200 }}
+          >
+            <InputNumber min={0} precision={0} style={{ width: '100%' }} addonBefore={currency} />
+          </Form.Item>
+        </div>
 
         {!isEdit && (
           <>
@@ -1180,9 +1208,9 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
             </Text>
 
             <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginBottom: 12 }}>
-              Scheduled: {currency} {grandTotal.toLocaleString()} / {currency} {projectionValue.toLocaleString()} — Remaining:{' '}
+              Scheduled: {currency} {grandTotal.toLocaleString(undefined, AMOUNT_FORMAT)} / {currency} {projectionValue.toLocaleString(undefined, AMOUNT_FORMAT)} — Remaining:{' '}
               <span style={{ color: remainingColor }}>
-                {currency} {remainingValue.toLocaleString()}
+                {currency} {remainingValue.toLocaleString(undefined, AMOUNT_FORMAT)}
               </span>
             </Text>
 
@@ -1338,7 +1366,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
                   <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
                     {breakdown.unallocated.map((entry) => (
                       <li key={entry.key}>
-                        {entry.reference}{entry.amount > 0 ? ` (${currency} ${entry.amount.toLocaleString()})` : ''}: {entry.reason}
+                        {entry.reference}{entry.amount > 0 ? ` (${currency} ${entry.amount.toLocaleString(undefined, AMOUNT_FORMAT)})` : ''}: {entry.reason}
                       </li>
                     ))}
                   </ul>

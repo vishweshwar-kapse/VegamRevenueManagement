@@ -24,7 +24,7 @@ export default function CashflowOutlookCard({ currency, isMobile }: Props) {
   const [direction, setDirection] = useState<'past' | 'next'>('next');
   const [months, setMonths] = useState(6);
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, refetch, isPlaceholderData } = useQuery({
     // Under 'dashboard-summary' so the screens that refresh the dashboard refresh this too.
     queryKey: ['dashboard-summary', 'cashflow', direction, months, currency],
     queryFn: () => dashboardApi.cashflow(direction, months, currency),
@@ -77,7 +77,8 @@ export default function CashflowOutlookCard({ currency, isMobile }: Props) {
       ) : isLoading || !cashflow ? (
         <Skeleton active paragraph={{ rows: 2 }} />
       ) : (
-        <>
+        // Dimmed while other months load over the previous figures.
+        <div style={{ opacity: isPlaceholderData ? 0.5 : 1, transition: 'opacity 0.2s' }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <Text style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color }}>
               {currency} {fmtWhole(cashflow.total)}
@@ -98,7 +99,7 @@ export default function CashflowOutlookCard({ currency, isMobile }: Props) {
               Unpaid amounts whose expected realization date has already passed are not shown.
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

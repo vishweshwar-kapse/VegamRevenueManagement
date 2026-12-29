@@ -2,6 +2,7 @@ import { Tag, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { SOW } from '@/types';
 import { FONT_SIZE } from '@/constants/theme';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 const { Text } = Typography;
 
@@ -60,7 +61,7 @@ export function AllocationFigure({ label, value, color }: { label: string; value
   return (
     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
       <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{label}</Text>
-      <Text strong style={{ fontSize: FONT_SIZE.xs, color }}>{value.toLocaleString()}</Text>
+      <Text strong style={{ fontSize: FONT_SIZE.xs, color }}>{value.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
     </div>
   );
 }

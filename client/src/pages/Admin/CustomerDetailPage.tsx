@@ -15,6 +15,7 @@ import CustomerFormDrawer from './CustomerFormDrawer';
 import SitesTab from './tabs/SitesTab';
 import ContractCostsTab from './tabs/ContractCostsTab';
 import ContactsTab from './tabs/ContactsTab';
+import { AMOUNT_FORMAT } from '@/utils/format';
 import { describeRealizationRule } from '@/utils/creditPeriod';
 
 const { Title, Text } = Typography;
@@ -257,7 +258,7 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <Text style={{ fontSize: 13 }}>SFS Platform License</Text>
                 <Text strong style={{ fontSize: 13 }}>
-                  {cs.currency} {cs.sfsDeploymentCost.toLocaleString()}
+                  {cs.currency} {cs.sfsDeploymentCost.toLocaleString(undefined, AMOUNT_FORMAT)}
                 </Text>
               </div>
             )}
@@ -279,7 +280,7 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                   {cs.moduleCosts.map((m, i) => (
                     <Tag key={i}>
-                      {m.moduleName.replace(/_/g, ' ')}: {cs.currency} {m.licenseCost.toLocaleString()}
+                      {m.moduleName.replace(/_/g, ' ')}: {cs.currency} {m.licenseCost.toLocaleString(undefined, AMOUNT_FORMAT)}
                     </Tag>
                   ))}
                 </div>

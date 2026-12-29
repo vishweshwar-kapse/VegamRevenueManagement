@@ -690,8 +690,24 @@ export interface DashboardKPIs {
   fy: string;
 }
 
+export type AlertTrackingStatus = 'open' | 'in_progress' | 'closed';
+
+/** Status and comments users keep against an Action Required alert. */
+export interface AlertTracking {
+  status: AlertTrackingStatus;
+  /** Was Closed, but a record it did not cover has come up since. */
+  reopened: boolean;
+  comments: { id: string; text: string; byName?: string; at: string }[];
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
 export interface ActionAlert {
-  type: 'overdue_invoice' | 'pending_invoice_request' | 'sow_without_po' | 'missing_document' | 'draft_invoice' | 'red_cashflow';
+  /** Stable key the alert's status and comments are kept against. */
+  key: string;
+  /** The records the alert covers now. */
+  items: string[];
+  tracking?: AlertTracking;
   severity: 'critical' | 'warning' | 'info';
   count: number;
   message: string;

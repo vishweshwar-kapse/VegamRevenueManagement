@@ -12,12 +12,15 @@ export interface MilestoneStatusLineDef<K extends string> {
   tip: string;
 }
 
-/** Column heading: the status label on the left, "MS Amt" over the amounts. */
-export function MilestoneStatusTitle({ label }: { label: string }) {
+/**
+ * Column heading: the status label on the left, "MS Amt" over the amounts. The
+ * abbreviations (FC = Forecast, MS = Milestone, Amt = Amount) are spelled out on hover.
+ */
+export function MilestoneStatusTitle({ label, fullLabel }: { label: string; fullLabel: string }) {
   return (
     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-      <span>{label}</span>
-      <span>MS Amt</span>
+      <Tooltip title={fullLabel}><span>{label}</span></Tooltip>
+      <Tooltip title="Milestone Amount"><span>MS Amt</span></Tooltip>
     </div>
   );
 }
@@ -40,7 +43,7 @@ export function MilestoneStatusCell<K extends string>({
         const line = summary[key];
         if (!line) return null;
         return (
-          <Tooltip key={key} title={tip}>
+          <Tooltip key={key} title={`${line.count} milestone${line.count === 1 ? '' : 's'} · ${label}: ${tip}`}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, lineHeight: 1.5 }}>
               <Text style={{ fontSize: FONT_SIZE.xs, color }}>{line.count} MS · {label}</Text>
               <Text style={{ fontSize: FONT_SIZE.xs, whiteSpace: 'nowrap' }}>{fmt(line.amount, currency)}</Text>

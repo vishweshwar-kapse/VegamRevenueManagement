@@ -8,6 +8,7 @@ import {
   idOf, headersMatch, OLD_TEMPLATE_MESSAGE, readDataRows, groupBy, checkSameAcrossRows, groupFailures,
   recognitionDateOf, defaultRealizationDate, creditDaysOf, realizationRuleOf, BulkParseResult, CheckedRow,
 } from './bulkRules';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 export type { FailedRow };
 export { saveBlob };
@@ -325,7 +326,7 @@ export async function exportForecasts(forecasts: Forecast[]): Promise<Blob> {
 
   forecasts.forEach((f) => {
     const projected = f.projectedValue ?? Math.max(f.totalValue - (f.signedValue || 0), 0);
-    const dist = (f.distributions || []).map((d) => `${d.fy}: ${d.total.toLocaleString()}`).join(' | ');
+    const dist = (f.distributions || []).map((d) => `${d.fy}: ${d.total.toLocaleString(undefined, AMOUNT_FORMAT)}`).join(' | ');
     ws.addRow([
       f.forecastId,
       name(f.entityId, 'name'),

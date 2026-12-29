@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Drawer, Form, Input, Select, Button, Typography, Divider, Tag,
   InputNumber, Table, Space, message, Alert, Grid, Upload, DatePicker, Popconfirm, Tooltip, Radio, Modal,
@@ -7,6 +7,7 @@ import {
   PlusOutlined, DeleteOutlined, UploadOutlined, EditOutlined,
 } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { Dayjs } from 'dayjs';
 import { sowsApi, CreateSOWPayload } from '@/api/sows';
@@ -22,6 +23,7 @@ import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE, SOW_STATUS_OPTIONS } from '@/constants/theme';
 import { currentSowStatus } from '@/utils/sowStatus';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -206,7 +208,7 @@ function MilestoneCard({
             options={forecastMilestones.map((entry) => ({
               value: entry.milestoneId,
               disabled: mappedIds.includes(entry.milestoneId) && row.forecastMilestoneId !== entry.milestoneId,
-              label: `${entry.milestoneId} · ${dayjs(entry.recognitionDate).format('MMM YYYY')} · ${currency} ${entry.amount.toLocaleString()}`,
+              label: `${entry.milestoneId} · ${dayjs(entry.recognitionDate).format('MMM YYYY')} · ${currency} ${entry.amount.toLocaleString(undefined, AMOUNT_FORMAT)}`,
             }))}
             onChange={(value) => selectForecastMilestone(index, value)}
           />
@@ -229,6 +231,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
   // Last saved rows, restored when the user switches back to the saved Forecast.
   const [savedMilestones, setSavedMilestones] = useState<MilestoneRow[]>([]);
   const [uploadFile, setUploadFile] = useState<UploadFile | null>(null);
+  const { markDirty, confirmClose } = useUnsavedChanges(open, sow?._id);
   const [autoCreate, setAutoCreate] = useState(false);
   const [editingBreakdown, setEditingBreakdown] = useState<BreakdownDraft | null>(null);
   const [savingBreakdownKey, setSavingBreakdownKey] = useState<string | null>(null);
@@ -348,10 +351,24 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
 
   const watchedForecastId = Form.useWatch('forecastId', form);
   const persistedForecastId = getId(sow?.forecastId);
+  // Forecasts seen while the drawer is open, so a forecast linked before a customer or
+  // site change stays linked and shown (with a warning) instead of being dropped.
+  const seenForecastsRef = useRef(new Map<string, Forecast>());
+  if (!open) seenForecastsRef.current = new Map();
+  forecastOptions.forEach((option) => seenForecastsRef.current.set(option.forecast._id, option.forecast));
+  const seenForecast = watchedForecastId ? seenForecastsRef.current.get(watchedForecastId) : undefined;
+  // Only a forecast of another customer or site is kept this way.
+  const mismatchedForecast = seenForecast
+    && !availableForecasts.some((f) => f._id === seenForecast._id)
+    && (getId(seenForecast.customerId as any) !== selectedCustomerId
+      || getId(seenForecast.plantId as any) !== selectedPlantId)
+    ? seenForecast
+    : null;
   const selectedForecast = availableForecasts.find((f) => f._id === watchedForecastId)
     || (isEdit && watchedForecastId === persistedForecastId
       ? availableForecasts.find((forecast) => forecast._id === persistedForecastId)
       : undefined)
+    || mismatchedForecast
     || null;
   const {
     data: breakdownResponse,
@@ -462,6 +479,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
     field: keyof MilestoneRow,
     value: string | number | Dayjs | null | undefined
   ) => {
+    markDirty();
     setMilestones((prev) => {
       const next = [...prev];
       next[index] = { ...next[index], [field]: value };
@@ -479,6 +497,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
     const forecastEntry = selectedForecast?.revenueEntries?.find(
       (entry) => entry.milestoneId === milestoneId
     );
+    markDirty();
     setMilestones((prev) => {
       const next = [...prev];
       next[index] = {
@@ -544,13 +563,17 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
     });
   };
 
-  const addMilestone = () => setMilestones((prev) => [...prev, EMPTY_MILESTONE]);
+  const addMilestone = () => {
+    markDirty();
+    setMilestones((prev) => [...prev, EMPTY_MILESTONE]);
+  };
 
   const removeMilestone = (index: number) => {
     if (milestones.length === 1) {
       message.warning('At least one milestone is required');
       return;
     }
+    markDirty();
     setMilestones((prev) => prev.filter((_, i) => i !== index));
   };
 
@@ -565,13 +588,22 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         : await sowsApi.create(payload);
 
       const savedId = (resp.data as any)?.data?._id;
+      let uploadFailed = false;
       if (savedId && uploadFile?.originFileObj) {
-        await sowsApi.uploadDocument(savedId, uploadFile.originFileObj);
+        try {
+          await sowsApi.uploadDocument(savedId, uploadFile.originFileObj);
+        } catch {
+          uploadFailed = true;
+        }
       }
-      return resp;
+      return { resp, uploadFailed };
     },
-    onSuccess: () => {
-      message.success(isEdit ? 'SoW updated' : 'SoW created');
+    onSuccess: ({ uploadFailed }) => {
+      if (uploadFailed) {
+        message.warning(`SoW ${isEdit ? 'updated' : 'created'}, but the document could not be uploaded. Open the SoW and upload it again.`, 6);
+      } else {
+        message.success(isEdit ? 'SoW updated' : 'SoW created');
+      }
       void refreshLinkedBreakdown();
       onSuccess();
     },
@@ -582,11 +614,20 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
   });
 
   const handleFinish = (values: any) => {
-    const incompleteMilestones = milestones.filter(
-      (m) => !m.description.trim() || !m.recognitionMonth || !m.realizationDate || !m.amount || m.amount <= 0
-    );
+    // Name each incomplete milestone (its row and forecast milestone) and what it is missing.
+    const incompleteMilestones = milestones.flatMap((m, index) => {
+      const missing = [
+        !m.description.trim() && 'description',
+        !m.recognitionMonth && 'recognition month',
+        !m.realizationDate && 'realization date',
+        (!m.amount || m.amount <= 0) && 'amount above 0',
+      ].filter(Boolean);
+      return missing.length
+        ? [`Milestone ${index + 1}${m.forecastMilestoneId ? ` (${m.forecastMilestoneId})` : ''}: ${missing.join(', ')}`]
+        : [];
+    });
     if (incompleteMilestones.length > 0) {
-      message.error('Complete each milestone description, recognition month, realization date, and positive amount');
+      message.error(`Complete the milestones. ${incompleteMilestones.join('; ')}`, 8);
       return;
     }
 
@@ -622,6 +663,21 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
       notes: values.notes,
     };
 
+    // Cancelling is confirmed first: the SoW's POs are cancelled with it.
+    if (isEdit && values.status === 'cancelled' && sow?.status !== 'cancelled') {
+      const poCount = sow?.linkedPOIds?.length || 0;
+      Modal.confirm({
+        title: `Cancel SoW ${sow?.sowId}?`,
+        content: `Its milestones are left out of Revenue Outlook and Cashflow${poCount
+          ? `, and its ${poCount === 1 ? 'PO is' : `${poCount} POs are`} cancelled with it. If a PO has issued invoices or also covers another SoW, the SoW cannot be cancelled`
+          : ''}.`,
+        okText: 'Cancel SoW',
+        okButtonProps: { danger: true },
+        cancelText: 'Keep SoW',
+        onOk: () => mutation.mutate(payload),
+      });
+      return;
+    }
     mutation.mutate(payload);
   };
 
@@ -904,7 +960,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
       setLinkedMilestoneRealizationMonth(null);
       const shortfall = Math.max(linkedMilestoneAmount - unassignedForecastBalance, 0);
       message.success(shortfall > 0
-        ? `New milestone added. ${currency} ${shortfall.toLocaleString()} more than the unassigned balance was added to the Forecast total`
+        ? `New milestone added. ${currency} ${shortfall.toLocaleString(undefined, AMOUNT_FORMAT)} more than the unassigned balance was added to the Forecast total`
         : 'New milestone added from the Forecast\'s unassigned balance');
       await refreshLinkedBreakdown();
     } catch (error: any) {
@@ -1017,7 +1073,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
             style={{ width: '100%' }}
             onChange={(value) => setEditingBreakdown({ ...editingBreakdown, amount: value ?? 0 })}
           />
-        ) : <Text strong>{amount.toLocaleString()}</Text>,
+        ) : <Text strong>{amount.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>,
     },
     {
       title: 'Actions',
@@ -1235,17 +1291,17 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
     <Drawer
       title={isEdit ? `Edit SoW: ${sow?.sowId}` : 'New SoW'}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose, !!editingBreakdown)}
       maskClosable={false}
       width={isMobile ? '100%' : isEdit ? '92vw' : 900}
       destroyOnHidden
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>
-            Total: <strong>{currency} {milestoneTotal.toLocaleString()}</strong>
+            Total: <strong>{currency} {milestoneTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
           </Text>
           <Space>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={() => confirmClose(onClose, !!editingBreakdown)}>Cancel</Button>
             <Button type="primary" loading={mutation.isPending} onClick={() => form.submit()}>
               {isEdit ? 'Save Changes' : 'Create SoW'}
             </Button>
@@ -1253,7 +1309,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         </div>
       }
     >
-      <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional">
+      <Form form={form} layout="vertical" onFinish={handleFinish} onValuesChange={markDirty} requiredMark="optional">
 
         <SectionLabel>Entity, Customer & Site</SectionLabel>
         {/* Side by side on wide screens to keep this section short. */}
@@ -1291,8 +1347,11 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
               onChange={(id) => {
                 setSelectedCustomerId(id);
                 setSelectedPlantId('');
-                form.setFieldsValue({ plantId: undefined, forecastId: undefined });
-                clearForecastMilestones();
+                form.setFieldsValue({ plantId: undefined });
+                // The linked forecast and milestones are kept; the user is asked to check them.
+                if (form.getFieldValue('forecastId')) {
+                  message.warning('Customer changed. The linked forecast and its milestones are kept. Check that they belong to this customer and site.', 6);
+                }
               }}
             />
           </Form.Item>
@@ -1308,8 +1367,10 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
               }
               onChange={(id) => {
                 setSelectedPlantId(id);
-                form.setFieldValue('forecastId', undefined);
-                clearForecastMilestones();
+                // The linked forecast and milestones are kept; the user is asked to check them.
+                if (form.getFieldValue('forecastId')) {
+                  message.warning('Site changed. The linked forecast and its milestones are kept. Check that they belong to this site.', 6);
+                }
               }}
             />
           </Form.Item>
@@ -1413,8 +1474,8 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
           maxCount={1}
           beforeUpload={() => false}
           fileList={uploadFile ? [uploadFile] : []}
-          onChange={({ fileList }) => setUploadFile(fileList.length > 0 ? fileList[fileList.length - 1] : null)}
-          onRemove={() => setUploadFile(null)}
+          onChange={({ fileList }) => { markDirty(); setUploadFile(fileList.length > 0 ? fileList[fileList.length - 1] : null); }}
+          onRemove={() => { markDirty(); setUploadFile(null); }}
         >
           <Button icon={<UploadOutlined />}>Select File (PDF / Word)</Button>
         </Upload>
@@ -1429,6 +1490,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
               buttonStyle="solid"
               onChange={(event) => {
                 const createForecast = event.target.value === 'autoCreate';
+                markDirty();
                 setAutoCreate(createForecast);
                 if (createForecast) {
                   form.setFieldValue('forecastId', undefined);
@@ -1481,7 +1543,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
               loading={isForecastOptionsLoading}
               placeholder="Select a forecast with unallocated milestones"
               disabled={!selectedCustomerId || !selectedPlantId}
-              options={availableForecasts.map((f) => ({
+              options={[...availableForecasts, ...(mismatchedForecast ? [mismatchedForecast] : [])].map((f) => ({
                 value: f._id,
                 searchLabel: `${f.forecastId} ${f.title ?? ''} ${f.description ?? ''}`.toLowerCase(),
                 label: (
@@ -1489,7 +1551,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
                     <div>
                       <Text code style={{ fontSize: FONT_SIZE.sm }}>{f.forecastId}</Text>
                       <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, marginLeft: 6 }}>
-                        {f.fy} · {f.currency} {(f.projection ?? f.totalValue).toLocaleString()}
+                        {f.fy} · {f.currency} {(f.projection ?? f.totalValue).toLocaleString(undefined, AMOUNT_FORMAT)}
                       </Text>
                     </div>
                     {(f.title || f.description) && (
@@ -1508,6 +1570,15 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
           </Form.Item>
         )}
 
+        {mismatchedForecast && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="Check the linked forecast"
+            description={`${mismatchedForecast.forecastId} belongs to another customer or site than the one selected. Check the forecast, its milestones and any PO on them. A SoW can only be saved against a forecast of its own customer and site, so link another forecast or change the customer or site back.`}
+          />
+        )}
         {autoCreate && !isEdit && (
           <Alert
             type="info"
@@ -1558,7 +1629,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
             ? 'Payment milestones linked to this SoW. Changes to amounts and dates also update the Forecast and PO.'
             : 'Add the revenue milestones for this SoW. Recognition month determines the FY.'}
           {' '}Amounts in <Tag>{currency}</Tag>
-          Total: <strong>{currency} {milestoneTotal.toLocaleString()}</strong>
+          Total: <strong>{currency} {milestoneTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
         </Text>
 
         {canShowLinkedBreakdown ? (
@@ -1604,7 +1675,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
                 the Forecast total.
               </Text>
               <Text style={{ display: 'block', marginBottom: 12 }}>
-                Unassigned balance: <Text strong>{currency} {unassignedForecastBalance.toLocaleString()}</Text>
+                Unassigned balance: <Text strong>{currency} {unassignedForecastBalance.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
               </Text>
               <div style={{ marginBottom: 12 }}>
                 <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>Description</Text>
@@ -1691,7 +1762,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
                     </Table.Summary.Cell>
                     <Table.Summary.Cell index={2}>
                       <Text strong style={{ fontSize: FONT_SIZE.md, color: COLORS.primary }}>
-                        {currency} {milestoneTotal.toLocaleString()}
+                        {currency} {milestoneTotal.toLocaleString(undefined, AMOUNT_FORMAT)}
                       </Text>
                     </Table.Summary.Cell>
                     <Table.Summary.Cell index={3} colSpan={milestoneColumns.length - 3} />

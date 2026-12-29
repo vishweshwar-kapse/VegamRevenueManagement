@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Row, Col, Card, Typography, List, Badge, Space, Grid, Select, Skeleton, Alert, Tag } from 'antd';
+import { Row, Col, Card, Typography, List, Badge, Space, Grid, Select, Skeleton, Alert, Tag, Tooltip } from 'antd';
 import {
+  InfoCircleOutlined,
   ExclamationCircleOutlined,
   ClockCircleOutlined,
   WarningOutlined,
@@ -14,6 +15,7 @@ import { dashboardApi } from '@/api/forecasts';
 import { DashboardSummary } from '@/types';
 import { fmtWhole } from '@/utils/format';
 import CashflowOutlookCard from './CashflowOutlookCard';
+import AlertTrackingControls from './AlertTrackingControls';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -43,6 +45,16 @@ const SeverityIcon = ({ severity }: { severity: string }) => {
   if (severity === 'warning')  return <WarningOutlined style={{ color: '#faad14' }} />;
   return <ClockCircleOutlined style={{ color: '#1677ff' }} />;
 };
+
+/** A tile's title, with an info icon that explains on hover what the tile counts. */
+const TileTitle = ({ title, tip }: { title: string; tip: string }) => (
+  <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>
+    {title}{' '}
+    <Tooltip title={tip}>
+      <InfoCircleOutlined aria-label={`What ${title} counts`} style={{ fontSize: 11 }} />
+    </Tooltip>
+  </div>
+);
 
 const alertBadgeColor = (s: string) =>
   s === 'critical' ? '#ff4d4f' : s === 'warning' ? '#faad14' : '#1677ff';
@@ -78,7 +90,8 @@ export default function DashboardPage() {
     localStorage.setItem('dashboard-currency', value);
   };
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  // isPlaceholderData: the previous year's or currency's figures are shown while the new ones load.
+  const { data, isLoading, isError, refetch, isPlaceholderData } = useQuery({
     queryKey: ['dashboard-summary', fy, displayCurrency],
     queryFn: () => dashboardApi.summary(fy, displayCurrency),
     placeholderData: (previous) => previous,
@@ -150,18 +163,21 @@ export default function DashboardPage() {
       {isError && <QueryError what="the dashboard" onRetry={() => refetch()} />}
       {isLoading ? (
         <Skeleton active paragraph={{ rows: 8 }} />
-      ) : (
+      ) : isError && !data ? null : (
         <>
           {/* ── FY KPIs: all five tiles cover the selected FY ─────────────── */}
           <div style={{
             border: '1px solid #d6e4ff',
             borderRadius: 8,
             background: '#f7f9ff',
+            opacity: isPlaceholderData ? 0.5 : 1,
+            transition: 'opacity 0.2s',
             padding: isMobile ? 10 : 14,
             marginBottom: isMobile ? 12 : 20,
           }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
               <Text strong style={{ fontSize: isMobile ? 13 : 15, color: '#1d39c4' }}>Revenue Summary · {fy}</Text>
+              {isPlaceholderData && <Text type="secondary" style={{ fontSize: 12 }}>Updating…</Text>}
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {getFYDateRangeLabel(fy)} · All amounts in {currency}
               </Text>
@@ -173,7 +189,7 @@ export default function DashboardPage() {
             }}>
               <Card className="kpi-card" size="small" {...tileLink('/forecast')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Outlook</div>
+                <TileTitle title="Revenue Outlook" tip="Revenue expected to be recognized in this FY, each amount counted once at its latest stage: forecast milestones not yet on a SoW, and SoW milestones (including the parts on POs and invoices). Cancelled forecasts and SoWs are left out. Each amount is converted at the rate of its recognition month." />
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#722ed1' }}>
                   {currency} {fmtWhole(forecast?.totalForecastValue || 0)}
                 </div>
@@ -181,7 +197,7 @@ export default function DashboardPage() {
               </Card>
               <Card className="kpi-card" size="small" {...tileLink('/po')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Recognized (PO)</div>
+                <TileTitle title="Revenue Recognized (PO)" tip="PO amounts allocated to SoW milestones whose recognition date falls in this FY, converted at the rate of the recognition month. Cancelled POs are left out." />
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#1677ff' }}>
                   {currency} {fmtWhole(summary?.revenueForFY || 0)}
                 </div>
@@ -189,7 +205,7 @@ export default function DashboardPage() {
               </Card>
               <Card className="kpi-card" size="small" {...tileLink('/payments?tab=aging')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Outstanding (Invoiced, excl. Overdue)</div>
+                <TileTitle title="Outstanding (Invoiced, excl. Overdue)" tip="Invoiced amounts (excluding tax) not yet received, for milestones whose recognition date falls in this FY, converted at the rate of the recognition month. Invoices past their payment due date are in Overdue instead." />
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#fa8c16' }}>
                   {currency} {fmtWhole(summary?.outstandingReceivables || 0)}
                 </div>
@@ -198,7 +214,7 @@ export default function DashboardPage() {
               </Card>
               <Card className="kpi-card" size="small" {...tileLink('/payments?tab=overdue')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Overdue (Realization Delay)</div>
+                <TileTitle title="Overdue (Realization Delay)" tip="The part still to be received (excluding tax) of invoices past their payment due date, where that date falls in this FY. Partly paid invoices are included. Converted at the rate of the current month." />
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#ff4d4f' }}>
                   {currency} {fmtWhole(summary?.overdueReceivables || 0)}
                 </div>
@@ -207,7 +223,7 @@ export default function DashboardPage() {
               </Card>
               <Card className="kpi-card" size="small" {...tileLink('/reports?tab=receipts')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 4 }}>Revenue Realized</div>
+                <TileTitle title="Revenue Realized" tip="Amounts received whose received date falls in this FY, each converted at the rate of the month it was received. Receipts without a received date are left out." />
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#52c41a' }}>
                   {currency} {fmtWhole(summary?.revenueRealized || 0)}
                 </div>
@@ -239,7 +255,8 @@ export default function DashboardPage() {
                   <Space>
                     <WarningOutlined style={{ color: '#faad14' }} />
                     <span style={{ fontSize: isMobile ? 13 : 14 }}>Action Required</span>
-                    <Badge count={summary?.alerts?.length || 0} style={{ backgroundColor: '#ff4d4f' }} />
+                    {/* Closed alerts stay listed (at the end) but are not counted. */}
+                    <Badge count={summary?.alerts?.filter((alert) => alert.tracking?.status !== 'closed').length || 0} style={{ backgroundColor: '#ff4d4f' }} />
                   </Space>
                 }
               >
@@ -247,13 +264,24 @@ export default function DashboardPage() {
                   <Text type="secondary" style={{ fontSize: 13 }}>No actions required — all clear.</Text>
                 ) : (
                   <List
+                    style={{ opacity: isPlaceholderData ? 0.5 : 1, transition: 'opacity 0.2s' }}
                     dataSource={summary.alerts}
+                    rowKey="key"
                     renderItem={(alert) => (
                       <List.Item
                         {...linkProps(alert.link)}
-                        style={{ cursor: openIfAllowed(alert.link) ? 'pointer' : 'default', paddingLeft: 10, borderRadius: 4, marginBottom: 6, background: '#fafafa', padding: '8px 10px' }}
+                        style={{
+                          cursor: openIfAllowed(alert.link) ? 'pointer' : 'default',
+                          borderRadius: 4,
+                          marginBottom: 6,
+                          background: '#fafafa',
+                          padding: '8px 10px',
+                          flexWrap: isMobile ? 'wrap' : undefined,
+                          opacity: alert.tracking?.status === 'closed' ? 0.55 : 1,
+                        }}
                         actions={[
                           <Badge count={alert.count} style={{ backgroundColor: alertBadgeColor(alert.severity) }} />,
+                          <AlertTrackingControls alert={alert} isMobile={isMobile} />,
                         ]}
                       >
                         <List.Item.Meta

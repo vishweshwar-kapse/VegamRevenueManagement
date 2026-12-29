@@ -12,6 +12,7 @@ import { createCurrencyConverter, CurrencyConverter, monthKeyOf, monthLabel } fr
 import { overdueState, receiptsOf } from '../services/receipts';
 import { currentSOWStatus } from '../services/forecastMilestoneBreakdown';
 import StatusActivity from '../models/StatusActivity';
+import AlertTracking, { AlertTrackingStatus } from '../models/AlertTracking';
 
 const router = Router();
 router.use(protect);
@@ -27,6 +28,83 @@ function currentFY(): string {
 
 // Converted sums carry floating-point noise; amounts are reported to the cent.
 const toCents = (value: number) => Math.round(value * 100) / 100;
+
+interface AlertTrackingView {
+  status: AlertTrackingStatus;
+  reopened: boolean;          // was Closed, but a record it did not cover has come up
+  comments: { id: string; text: string; byName?: string; at: Date }[];
+  updatedAt?: Date;
+  updatedByName?: string;
+}
+
+const nameOf = (user: unknown) =>
+  user && typeof user === 'object' && 'name' in user ? String((user as { name: unknown }).name) : undefined;
+
+function trackingView(tracking: any, items: string[]): AlertTrackingView {
+  if (!tracking) return { status: 'open', reopened: false, comments: [] };
+  const known = new Set<string>(tracking.items || []);
+  const reopened = tracking.status === 'closed' && items.some((item) => !known.has(item));
+  return {
+    status: reopened ? 'open' : tracking.status,
+    reopened,
+    comments: (tracking.comments || []).map((comment: any) => ({
+      id: String(comment._id),
+      text: comment.text,
+      byName: nameOf(comment.by),
+      at: comment.at,
+    })),
+    updatedAt: tracking.updatedAt,
+    updatedByName: nameOf(tracking.updatedBy),
+  };
+}
+
+const ALERT_STATUSES: AlertTrackingStatus[] = ['open', 'in_progress', 'closed'];
+
+// Set an Action Required alert's status and/or add a comment to it.
+// Body: { status?, comment?, items? } — items are the records the alert covers now,
+// kept with the status so that a Closed alert opens again when a new one comes up.
+router.put('/alerts/:key', async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const key = String(req.params.key || '');
+    const { status, comment, items } = req.body || {};
+    if (!/^[A-Za-z0-9@:_-]{1,120}$/.test(key)) {
+      res.status(400).json({ success: false, message: 'Unknown alert' });
+      return;
+    }
+    // Site-limited users keep their own statuses (key ends with @their id).
+    const scope = key.includes('@') ? key.slice(key.indexOf('@') + 1) : '';
+    if (scope && scope !== String(req.user!._id)) {
+      res.status(403).json({ success: false, message: 'This alert belongs to another user' });
+      return;
+    }
+    if (status !== undefined && !ALERT_STATUSES.includes(status)) {
+      res.status(400).json({ success: false, message: 'Status must be Open, In Progress or Closed' });
+      return;
+    }
+    const text = typeof comment === 'string' ? comment.trim() : '';
+    if (comment !== undefined && (!text || text.length > 2000)) {
+      res.status(400).json({ success: false, message: 'A comment needs 1 to 2000 characters' });
+      return;
+    }
+    if (status === undefined && !text) {
+      res.status(400).json({ success: false, message: 'Give a status or a comment' });
+      return;
+    }
+
+    const tracking = await AlertTracking.findOne({ key }) || new AlertTracking({ key });
+    if (status !== undefined) {
+      tracking.status = status;
+      if (Array.isArray(items)) tracking.items = items.map(String).slice(0, 1000);
+    }
+    if (text) tracking.comments.push({ text, by: req.user!._id as mongoose.Types.ObjectId, at: new Date() });
+    tracking.updatedBy = req.user!._id as mongoose.Types.ObjectId;
+    await tracking.save();
+    await tracking.populate('comments.by updatedBy', 'name');
+    res.json({ success: true, data: trackingView(tracking.toObject(), tracking.items) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -272,7 +350,15 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     });
 
     // ── Alerts ────────────────────────────────────────────────────────────────
-    const alerts: { severity: string; message: string; count: number; link?: string; owner?: string; action?: string }[] = [];
+    // Each alert has a stable key, so users can keep a status and comments against it, and
+    // the records it covers (items), so a Closed alert opens again when a new one comes up.
+    // Users limited to some sites keep their own statuses, as they see other figures.
+    const keyScope = isForecastUser ? `@${req.user!._id}` : '';
+    const alerts: {
+      key: string; items: string[];
+      severity: string; message: string; count: number; link?: string; owner?: string; action?: string;
+      tracking?: AlertTrackingView;
+    }[] = [];
 
     const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
     const money = (amount: number) =>
@@ -287,6 +373,8 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
       const partlyPaid = lateInvoices.filter((inv) => (Number(inv.realizedAmount) || 0) > 0.005).length;
       const lateAmount = lateInvoices.reduce((s, inv) => s + fx.convert(outstandingOf(inv), inv.currency, thisMonth), 0);
       alerts.push({
+        key: `overdue-invoices${keyScope}`,
+        items: lateInvoices.map((inv) => String(inv._id)),
         severity: 'critical',
         message: `${plural(lateInvoices.length, 'invoice')} overdue${partlyPaid ? ` (${partlyPaid} partly paid)` : ''}: ${money(lateAmount)} still to be received`,
         count: lateInvoices.length,
@@ -310,6 +398,8 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     if (dueSoon.length > 0) {
       const dueAmount = dueSoon.reduce((s, inv) => s + fx.convert(outstandingOf(inv), inv.currency, thisMonth), 0);
       alerts.push({
+        key: `invoices-due-soon${keyScope}`,
+        items: dueSoon.map((inv) => String(inv._id)),
         severity: 'info',
         message: `${plural(dueSoon.length, 'issued invoice')} due for payment in the next ${UPCOMING_DAYS} days: ${money(dueAmount)} expected`,
         count: dueSoon.length,
@@ -319,13 +409,16 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
       });
     }
 
-    const draftInvoiceCount = await Invoice.countDocuments({
+    const draftInvoiceIds = (await Invoice.find({
       isActive: true,
       status: 'draft',
       ...siteFilter,
-    });
+    }).select('_id').lean()).map((inv) => String(inv._id));
+    const draftInvoiceCount = draftInvoiceIds.length;
     if (draftInvoiceCount > 0) {
       alerts.push({
+        key: `draft-invoices${keyScope}`,
+        items: draftInvoiceIds,
         severity: 'warning',
         message: `${draftInvoiceCount} draft invoice${draftInvoiceCount > 1 ? 's' : ''} pending issue`,
         count: draftInvoiceCount,
@@ -356,7 +449,7 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     for (const kind of cancelledKinds) {
       const ids = [...new Set(cancellations.filter((c) => c.entityType === kind.type).map((c) => String(c.entityId)))];
       if (ids.length === 0) continue;
-      const stillCancelled: Record<string, string>[] = await kind.model.find({
+      const stillCancelled: Record<string, any>[] = await kind.model.find({
         _id: { $in: ids },
         isActive: true,
         status: kind.status,
@@ -365,6 +458,8 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
       const numbers = stillCancelled.map((record) => record[kind.number]).filter(Boolean);
       const shown = numbers.slice(0, 5).join(', ') + (numbers.length > 5 ? `, and ${numbers.length - 5} more` : '');
       alerts.push({
+        key: `cancelled-${kind.type}${keyScope}`,
+        items: stillCancelled.map((record) => String(record._id)),
         severity: 'warning',
         message: `${plural(stillCancelled.length, kind.noun)} cancelled in the last ${CANCELLED_DAYS} days: ${shown}`,
         count: stillCancelled.length,
@@ -389,6 +484,8 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
           ? 'its amounts in these currencies are left out'
           : `its amounts use an earlier month's rate, or are left out where there is none`;
       alerts.push({
+        key: `rate-gap-${gap.key}${keyScope}`,
+        items: gap.pairs.map((p) => p.pair),
         severity: 'warning',
         message: `No conversion rate for ${monthLabel(gap.key)} (${pairs}): ${effect}`,
         count: gap.pairs.length,
@@ -397,6 +494,13 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
         action: `Enter the ${monthLabel(gap.key)} rate in Currency Rates`,
       });
     }
+
+    // Status and comments kept against each alert; Closed ones go to the end.
+    const trackings = await AlertTracking.find({ key: { $in: alerts.map((alert) => alert.key) } })
+      .populate('comments.by updatedBy', 'name').lean();
+    const trackingByKey = new Map(trackings.map((tracking) => [tracking.key, tracking]));
+    for (const alert of alerts) alert.tracking = trackingView(trackingByKey.get(alert.key), alert.items);
+    alerts.sort((a, b) => Number(a.tracking?.status === 'closed') - Number(b.tracking?.status === 'closed'));
 
     res.json({
       success: true,

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
   Typography, Button, Table, Input, Select, Tag, Space, Tooltip,
   message, Grid, Card,
@@ -29,7 +30,7 @@ export default function CustomerListPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['customers', search, industry, showInactive],
     queryFn: () =>
       customersApi.list({
@@ -159,6 +160,9 @@ export default function CustomerListPage() {
       ),
     },
   ];
+
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="customers" onRetry={() => refetch()} />;
 
   return (
     <div>

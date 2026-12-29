@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { describeRealizationRule } from '@/utils/creditPeriod';
 import {
   Drawer, Form, Input, Select, InputNumber, Button, Divider,
@@ -28,6 +29,7 @@ interface Props {
 
 export default function CustomerFormDrawer({ open, customer, onClose, onSuccess }: Props) {
   const drawerWidth = useFormDrawerWidth();
+  const { markDirty, confirmClose } = useUnsavedChanges(open, customer?._id);
   const [form] = Form.useForm<FormValues>();
   const ruleType = Form.useWatch('realizationRuleType', form);
   const monthsAfter = Form.useWatch('realizationMonthsAfter', form);
@@ -104,13 +106,13 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
     <Drawer
       title={isEdit ? `Edit Customer: ${customer?.name}` : 'New Customer'}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose)}
       maskClosable={false}
       width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={() => confirmClose(onClose)}>Cancel</Button>
           <Button
             type="primary"
             loading={mutation.isPending}
@@ -123,6 +125,7 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
     >
       <Form
         form={form}
+        onValuesChange={markDirty}
         layout="vertical"
         onFinish={handleSubmit}
         requiredMark="optional"
@@ -192,6 +195,7 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
           name="pan"
           label="PAN Number"
           extra="Indian Permanent Account Number (company level)"
+          normalize={(v?: string) => (typeof v === 'string' ? v.toUpperCase() : v)}
           rules={[
             {
               pattern: /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/,

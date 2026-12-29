@@ -13,6 +13,7 @@ import { posApi } from '@/api/pos';
 import { sowsApi } from '@/api/sows';
 import { Invoice, PO, Customer, CustomerPlant, InvoiceLineItem, SOW } from '@/types';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE } from '@/constants/theme';
@@ -21,6 +22,7 @@ import { AllocationFigure, MilestoneDetails, invoiceMilestoneColumns, sowMilesto
 import MilestoneReceiptsModal, { ReceiptRow } from './MilestoneReceiptsModal';
 import InvoiceStatusTag from './InvoiceStatusTag';
 import { creditPeriodDaysFor, defaultPayByDate, describeRealizationRule } from '@/utils/creditPeriod';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -152,6 +154,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
   const [editingRows, setEditingRows] = useState<Record<string, { amount: number }>>({});
   // The milestone whose receipts are open in the receipts editor.
   const [receiptsRowKey, setReceiptsRowKey] = useState<string | null>(null);
+  const { markDirty, confirmClose } = useUnsavedChanges(open, invoice?._id);
 
   // POs available to invoice for the selected customer (open/partial with value left).
   const { data: posData, isLoading: isPOsLoading } = useQuery({
@@ -166,7 +169,14 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
     enabled: open && !!selectedCustomerId,
   });
   const customerSOWs: SOW[] = useMemo(() => (sowsData?.data as any)?.data || [], [sowsData]);
-  const sowById = useMemo(() => new Map(customerSOWs.map((sow) => [sow._id, sow])), [customerSOWs]);
+  // SoWs and POs seen while the drawer is open, so a PO chosen before a customer
+  // change is still shown (with a warning) instead of being dropped.
+  const seenSOWsRef = useRef(new Map<string, SOW>());
+  const sowById = useMemo(() => {
+    if (!open) seenSOWsRef.current = new Map();
+    customerSOWs.forEach((sow) => seenSOWsRef.current.set(sow._id, sow));
+    return new Map(seenSOWsRef.current);
+  }, [customerSOWs, open]);
   const { data: invoicesData, isLoading: isInvoicesLoading } = useQuery({
     queryKey: ['invoices', 'milestone-allocations', selectedCustomerId],
     queryFn: () => invoicesApi.list({ customerId: selectedCustomerId, limit: 200 }),
@@ -196,11 +206,12 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
     () => customerPOs.filter((p) => p.status !== 'cancelled' && (isEdit || remainingOf(p) > 0)),
     [customerPOs, isEdit]
   );
+  const seenPOsRef = useRef(new Map<string, PO>());
   const poById = useMemo(() => {
-    const m = new Map<string, PO>();
-    customerPOs.forEach((p) => m.set(p._id, p));
-    return m;
-  }, [customerPOs]);
+    if (!open) seenPOsRef.current = new Map();
+    customerPOs.forEach((p) => seenPOsRef.current.set(p._id, p));
+    return new Map(seenPOsRef.current);
+  }, [customerPOs, open]);
 
   // Currency is taken from the selected POs (the route enforces a single currency).
   const currency = useMemo(() => {
@@ -284,8 +295,17 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
   // ── Line editing ─────────────────────────────────────────────────────────────
 
   const selectedPOId = lines.length === 1 ? lines[0].poId : undefined;
+  const selectedPO = selectedPOId ? poById.get(selectedPOId) : undefined;
+  const refId = (value: unknown): string | undefined =>
+    !value ? undefined : typeof value === 'string' ? value : (value as { _id: string })._id;
+  // The chosen PO is of another customer, or of another site than the one selected.
+  const poCustomerMismatch = !!selectedPO && !!selectedCustomerId
+    && refId(selectedPO.customerId) !== selectedCustomerId;
+  const poSiteMismatch = !!selectedPO && !!selectedPlantId && !!selectedPO.plantId
+    && refId(selectedPO.plantId) !== selectedPlantId;
 
   const onSelectPO = (id?: string) => {
+    markDirty();
     setEditingRows({});
     if (!id) {
       setLines([]);
@@ -303,8 +323,10 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
     });
   };
 
-  const updateLineDescription = (poId: string, description: string) =>
+  const updateLineDescription = (poId: string, description: string) => {
+    markDirty();
     setLines((prev) => prev.map((l) => (l.poId === poId ? { ...l, description } : l)));
+  };
 
   /**
    * Default line description: the descriptions of the milestones this line bills,
@@ -537,20 +559,30 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
   });
 
   const handleFinish = (values: any) => {
-    if (lines.some((line) => line.milestoneAllocations.some((item) => item.receivedAmount > item.amount + 0.01))) {
-      message.error('Received amounts cannot add up to more than the expected amount for a milestone.');
+    // Name milestones by their payment milestone, as shown in the table.
+    const milestoneName = (sowId: string, sowMilestoneId: string) => {
+      const row = milestoneRows.find((r) => r.sowId === sowId && r.sowMilestoneId === sowMilestoneId);
+      return row ? `${row.paymentMilestone}${row.description ? ` (${row.description})` : ''}` : 'a milestone';
+    };
+    const allItems = lines.flatMap((line) => line.milestoneAllocations);
+    const overReceived = allItems.filter((item) => item.receivedAmount > item.amount + 0.01);
+    if (overReceived.length > 0) {
+      message.error(`Received amounts cannot add up to more than the expected amount for a milestone. Check: ${overReceived.map((item) => milestoneName(item.sowId, item.sowMilestoneId)).join('; ')}`, 8);
       return;
     }
-    if (lines.some((line) => line.milestoneAllocations.some((item) => item.receipts.some((receipt) => !receipt.date)))) {
-      message.error('Every receipt needs a received date. Press Receipts on the milestone to add it.');
+    const undatedReceipts = allItems.filter((item) => item.receipts.some((receipt) => !receipt.date));
+    if (undatedReceipts.length > 0) {
+      message.error(`Every receipt needs a received date. Press Receipts on the milestone to add it. Check: ${undatedReceipts.map((item) => milestoneName(item.sowId, item.sowMilestoneId)).join('; ')}`, 8);
       return;
     }
     if (isReceiptMode) {
       receiptMutation.mutate();
       return;
     }
-    if (milestoneRows.some((row) => row.expectedAmount > row.availableAmount + 0.01)) {
-      message.error('Expected amount cannot be greater than the amount still to be invoiced for a milestone.');
+    const overInvoiced = milestoneRows.filter((row) => row.expectedAmount > row.availableAmount + 0.01);
+    if (overInvoiced.length > 0) {
+      const names = overInvoiced.map((row) => `${row.paymentMilestone}${row.description ? ` (${row.description})` : ''}`);
+      message.error(`Expected amount cannot be greater than the amount still to be invoiced for a milestone. Check: ${names.join('; ')}`, 8);
       return;
     }
     const validLines = lines.filter((line) => invoiceAmountOf(line) > 0);
@@ -613,7 +645,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
             <AllocationFigure label={`Received ${when}`} value={received} color={COLORS.success} />
             {row.otherInvoices.map((other) => (
               <Text key={other.invoiceNumber} type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
-                {other.invoiceNumber}: invoiced {other.amount.toLocaleString()}, received {other.receivedAmount.toLocaleString()}
+                {other.invoiceNumber}: invoiced {other.amount.toLocaleString(undefined, AMOUNT_FORMAT)}, received {other.receivedAmount.toLocaleString(undefined, AMOUNT_FORMAT)}
               </Text>
             ))}
           </div>
@@ -628,7 +660,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
       fixed: pinned,
       align: 'right' as const,
       render: (value: number, row: MilestoneRow) => isReceiptMode || !editingRows[row.key] ? (
-        <Text type={!isReceiptMode && value > row.availableAmount + 0.01 ? 'danger' : undefined}>{value.toLocaleString()}</Text>
+        <Text type={!isReceiptMode && value > row.availableAmount + 0.01 ? 'danger' : undefined}>{value.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
       ) : (
         <InputNumber
           value={value}
@@ -638,7 +670,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
           size="small"
           status={value > row.availableAmount + 0.01 ? 'error' : undefined}
           style={{ width: '100%' }}
-          onChange={(next) => updateMilestone(row, { amount: next ?? 0 })}
+          onChange={(next) => { markDirty(); updateMilestone(row, { amount: next ?? 0 }); }}
         />
       ),
     },
@@ -650,7 +682,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
       fixed: pinned,
       align: 'right' as const,
       render: (value: number, row: MilestoneRow) => (
-        <Text type={value > row.expectedAmount + 0.01 ? 'danger' : undefined}>{value.toLocaleString()}</Text>
+        <Text type={value > row.expectedAmount + 0.01 ? 'danger' : undefined}>{value.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
       ),
     },
     {
@@ -668,7 +700,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
               style={{ display: 'block', fontSize: FONT_SIZE.xs }}
               title={receipt.note || undefined}
             >
-              {receipt.date ? dayjs(receipt.date).format('DD MMM YYYY') : 'Date required'}: {Number(receipt.amount).toLocaleString()}
+              {receipt.date ? dayjs(receipt.date).format('DD MMM YYYY') : 'Date required'}: {Number(receipt.amount).toLocaleString(undefined, AMOUNT_FORMAT)}
             </Text>
           ))}
           {/* disabled={false}: the form is disabled on issued invoices, but receipts stay editable. */}
@@ -716,17 +748,17 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
       ) : 'New Invoice'}
       extra={headerActions}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose, Object.keys(editingRows).length > 0)}
       maskClosable={false}
       width={isMobile ? '100%' : '92vw'}
       destroyOnHidden
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>
-            Total: <strong>{currency} {total.toLocaleString()}</strong>
+            Total: <strong>{currency} {total.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
           </Text>
           <Space>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={() => confirmClose(onClose, Object.keys(editingRows).length > 0)}>Cancel</Button>
             <Button
               type="primary"
               loading={(mutation.isPending && !issueAfterSave.current) || receiptMutation.isPending}
@@ -748,7 +780,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
           description="Press Add receipt or Edit receipts on a milestone and add one line per payment, with the date it came in. The status changes to Partially Paid or Paid when you save. Enter amounts excluding tax."
         />
       )}
-      <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional" disabled={isReceiptMode}>
+      <Form form={form} layout="vertical" onFinish={handleFinish} onValuesChange={markDirty} requiredMark="optional" disabled={isReceiptMode}>
         <SectionLabel>Customer & Site</SectionLabel>
         {/* Side by side on wide screens to keep this section short. */}
         <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', columnGap: 12 }}>
@@ -765,7 +797,10 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
                 setSelectedCustomerId(id);
                 setSelectedPlantId('');
                 form.setFieldsValue({ plantId: undefined });
-                setLines([]);
+                // The chosen PO and its milestones are kept; the user is asked to check them.
+                if (lines.length > 0) {
+                  message.warning('Customer changed. The selected PO and its milestones are kept. Check that they belong to this customer.', 6);
+                }
               }}
             />
           </Form.Item>
@@ -786,7 +821,13 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
               filterOption={(input, option) =>
                 String(option?.label).toLowerCase().includes(input.toLowerCase())
               }
-              onChange={(id) => setSelectedPlantId(id)}
+              onChange={(id) => {
+                setSelectedPlantId(id);
+                const po = selectedPOId ? poById.get(selectedPOId) : undefined;
+                if (po?.plantId && refId(po.plantId) !== id) {
+                  message.warning('Site changed. The selected PO is for another site. It is kept: check the PO and its milestones.', 6);
+                }
+              }}
             />
           </Form.Item>
         </div>
@@ -832,14 +873,18 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
           style={{ width: '100%', marginBottom: 12 }}
           value={selectedPOId}
           onChange={onSelectPO}
-          options={availablePOs.map((p) => ({
+          options={[
+            ...availablePOs,
+            // A PO chosen before a customer change stays listed so it shows by number.
+            ...(selectedPO && !availablePOs.some((p) => p._id === selectedPO._id) ? [selectedPO] : []),
+          ].map((p) => ({
             value: p._id,
             searchLabel: `${p.poNumber}`.toLowerCase(),
             label: (
               <span>
                 <Text code style={{ fontSize: FONT_SIZE.sm }}>{p.poNumber}</Text>
                 <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, marginLeft: 6 }}>
-                  remaining {p.currency} {remainingOf(p).toLocaleString()}
+                  remaining {p.currency} {remainingOf(p).toLocaleString(undefined, AMOUNT_FORMAT)}
                 </Text>
               </span>
             ),
@@ -848,6 +893,18 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
             (option?.searchLabel ?? '').includes(input.toLowerCase())
           }
         />
+
+        {(poCustomerMismatch || poSiteMismatch) && selectedPO && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message="Check the selected PO"
+            description={poCustomerMismatch
+              ? `PO ${selectedPO.poNumber} belongs to another customer. Check the PO, its SoWs and milestones. An invoice can only be saved against a PO of the selected customer, so choose another PO or change the customer back.`
+              : `PO ${selectedPO.poNumber} was received for another site. Check the PO, its SoWs and milestones before saving.`}
+          />
+        )}
 
         {lines.length > 0 && (
           <>
@@ -867,7 +924,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
               style={{ marginBottom: 12 }}
               message={isReceiptMode
                 ? 'This invoice has no milestone split. Use "Allocate SoW Milestones" at the top of this drawer first, then record the received amount.'
-                : `This draft was created for ${currency} ${unassignedAmount.toLocaleString()} without a milestone split. Enter the expected amount against its milestones.`}
+                : `This draft was created for ${currency} ${unassignedAmount.toLocaleString(undefined, AMOUNT_FORMAT)} without a milestone split. Enter the expected amount against its milestones.`}
             />
           )}
           <Table<MilestoneRow>
@@ -887,14 +944,14 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
                 <Table.Summary.Cell index={detailColumns.length} align="right">
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                     <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>Available to invoice</Text>
-                    <Text strong>{pendingTotal.toLocaleString()}</Text>
+                    <Text strong>{pendingTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
                   </div>
                 </Table.Summary.Cell>
                 <Table.Summary.Cell index={detailColumns.length + 1} align="right">
-                  <Text strong style={{ color: COLORS.primary }}>{subtotal.toLocaleString()}</Text>
+                  <Text strong style={{ color: COLORS.primary }}>{subtotal.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
                 </Table.Summary.Cell>
                 <Table.Summary.Cell index={detailColumns.length + 2} align="right">
-                  <Text strong style={{ color: COLORS.success }}>{receivedTotal.toLocaleString()}</Text>
+                  <Text strong style={{ color: COLORS.success }}>{receivedTotal.toLocaleString(undefined, AMOUNT_FORMAT)}</Text>
                 </Table.Summary.Cell>
                 <Table.Summary.Cell index={detailColumns.length + 3} />
                 {!isReceiptMode && <Table.Summary.Cell index={detailColumns.length + 4} />}
@@ -921,7 +978,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
           style={{ marginBottom: 16, padding: '8px 12px' }}
           message={
             <Text style={{ fontSize: FONT_SIZE.sm }}>
-              Invoice total: <strong>{currency} {total.toLocaleString()}</strong>
+              Invoice total: <strong>{currency} {total.toLocaleString(undefined, AMOUNT_FORMAT)}</strong>
             </Text>
           }
         />
@@ -955,7 +1012,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
         receipts={receiptsRow?.receipts || EMPTY_RECEIPTS}
         onCancel={() => setReceiptsRowKey(null)}
         onOk={(receipts) => {
-          if (receiptsRow) updateMilestone(receiptsRow, { receipts });
+          if (receiptsRow) { markDirty(); updateMilestone(receiptsRow, { receipts }); }
           setReceiptsRowKey(null);
         }}
       />

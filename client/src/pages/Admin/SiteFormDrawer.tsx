@@ -23,6 +23,7 @@ import { PlusOutlined, DeleteOutlined } from '@ant-design/icons';
 import { CustomerPlant } from '@/types';
 import { COUNTRIES, TIMEZONES, CURRENCY_OPTIONS } from '@/constants/masterData';
 import { useSiteForm } from './hooks/useSiteForm';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { withFormSection } from './hoc/withFormSection';
 import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
@@ -165,6 +166,7 @@ function TaxFields(_: SectionProps) {
           name="gstin"
           label="GSTIN"
           extra="Indian GST registration number"
+          normalize={(v?: string) => (typeof v === 'string' ? v.toUpperCase() : v)}
           rules={[
             {
               pattern: /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[0-9A-Z]{1}Z[0-9A-Z]{1}$/,
@@ -304,20 +306,20 @@ function DefaultContactItem({ field, index, remove }: ContactItemRenderArgs) {
       <div style={{ display: 'flex', gap: 8 }}>
         <Form.Item
           name={[field.name, 'name']}
-          noStyle
+          style={{ flex: 1, marginBottom: 0 }}
           rules={[{ required: true, message: 'Name required' }]}
         >
-          <Input placeholder="Full name *" maxLength={80} style={{ flex: 1 }} />
+          <Input placeholder="Full name *" maxLength={80} />
         </Form.Item>
         <Form.Item
           name={[field.name, 'email']}
-          noStyle
+          style={{ flex: 1, marginBottom: 0 }}
           rules={[
             { required: true, message: 'Email required' },
             { type: 'email', message: 'Invalid email' },
           ]}
         >
-          <Input placeholder="email@company.com *" style={{ flex: 1 }} />
+          <Input placeholder="email@company.com *" />
         </Form.Item>
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
@@ -392,6 +394,7 @@ export default function SiteFormDrawer({
   onSuccess,
 }: Props) {
   const drawerWidth = useFormDrawerWidth();
+  const { markDirty, confirmClose } = useUnsavedChanges(open, plant?._id);
   const { form, isEdit, isPending, handleSubmit, handleSubmitFailed } = useSiteForm({
     open,
     customerId,
@@ -405,13 +408,13 @@ export default function SiteFormDrawer({
     <Drawer
       title={isEdit ? `Edit Site: ${plant?.plantName}` : 'New Site'}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose)}
       maskClosable={false}
       width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={() => confirmClose(onClose)}>Cancel</Button>
           <Button
             type="primary"
             loading={isPending}
@@ -424,6 +427,7 @@ export default function SiteFormDrawer({
     >
       <Form
         form={form}
+        onValuesChange={markDirty}
         layout="vertical"
         onFinish={handleSubmit}
         onFinishFailed={handleSubmitFailed}

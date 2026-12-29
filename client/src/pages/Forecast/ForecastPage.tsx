@@ -15,7 +15,7 @@ import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
 import { Forecast, ForecastStatus, ForecastMilestoneStatus, Customer, CustomerPlant } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
-import { FORECAST_STATUS_LABELS, FORECAST_STATUS_COLORS, COLORS, FONT_SIZE } from '@/constants/theme';
+import { FORECAST_STATUS_LABELS, FORECAST_STATUS_COLORS, FORECAST_STATUS_FULL_FORMS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import {
@@ -58,13 +58,6 @@ const MILESTONE_STATUS_LINES: MilestoneStatusLineDef<keyof ForecastMilestoneStat
   { key: 'received', label: 'Amount received', color: COLORS.success,
     tip: 'Milestones for which cash has been received, the amount received' },
 ];
-
-/** Fiscal quarter of the Forecast Date (Apr–Jun = Q1); undefined on older, undated forecasts. */
-function getQuarter(forecastDate?: string): string | undefined {
-  if (!forecastDate) return undefined;
-  const month = Number(forecastDate.slice(5, 7));
-  return `Q${Math.floor(((month + 8) % 12) / 3) + 1}`;
-}
 
 export default function ForecastPage() {
   const screens = useBreakpoint();
@@ -258,26 +251,26 @@ export default function ForecastPage() {
 
   const columns = [
     {
-      title: 'Forecast ID',
+      // Forecast ID on top, its title below, to keep the table narrow.
+      title: 'Forecast ID / Title',
       dataIndex: 'forecastId',
       key: 'forecastId',
-      width: 125,
-      render: (id: string) => <Text code style={{ fontSize: FONT_SIZE.sm, whiteSpace: 'nowrap' }}>{id}</Text>,
-    },
-    {
-      title: 'Forecast Title',
-      dataIndex: 'title',
-      key: 'title',
-      render: (t?: string) => t ? (
-        <Tooltip title={t}>
-          <Text ellipsis style={{ maxWidth: 200, fontSize: FONT_SIZE.md }}>{t}</Text>
-        </Tooltip>
-      ) : <Text type="secondary">—</Text>,
+      width: 200,
+      render: (id: string, r: Forecast) => (
+        <div>
+          <Text code style={{ fontSize: FONT_SIZE.sm, whiteSpace: 'nowrap' }}>{id}</Text>
+          {r.title ? (
+            <Tooltip title={r.title}>
+              <Text ellipsis style={{ display: 'block', maxWidth: 180, fontSize: FONT_SIZE.sm }}>{r.title}</Text>
+            </Tooltip>
+          ) : <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.sm }}>—</Text>}
+        </div>
+      ),
     },
     {
       title: 'Customer / Site',
       key: 'customer',
-      width: 180,
+      width: 170,
       render: (_: unknown, r: Forecast) => {
         const customer = typeof r.customerId === 'string' ? null : r.customerId as Customer;
         const plant = typeof r.plantId === 'string' ? null : r.plantId as CustomerPlant;
@@ -294,15 +287,6 @@ export default function ForecastPage() {
       },
     },
     {
-      title: 'Quarter / FY',
-      dataIndex: 'fy',
-      key: 'fy',
-      width: 120,
-      render: (v: string, r: Forecast) => (
-        <Tag>{[getQuarter(r.forecastDate), v].filter(Boolean).join(' · ')}</Tag>
-      ),
-    },
-    {
       title: 'Total Value',
       dataIndex: 'totalValue',
       key: 'totalValue',
@@ -313,7 +297,7 @@ export default function ForecastPage() {
       ),
     },
     {
-      title: <MilestoneStatusTitle label="FC MS Status" />,
+      title: <MilestoneStatusTitle label="FC MS Status" fullLabel="Forecast Milestone Status" />,
       key: 'milestoneStatus',
       width: 250,
       render: (_: unknown, r: Forecast) => (
@@ -328,7 +312,7 @@ export default function ForecastPage() {
     {
       title: 'Owner',
       key: 'owner',
-      width: 120,
+      width: 110,
       render: (_: unknown, r: Forecast) => {
         const owner = typeof r.ownerId === 'string' ? null : (r.ownerId as any);
         return <Text style={{ fontSize: FONT_SIZE.sm }}>{owner?.name || '—'}</Text>;
@@ -338,15 +322,17 @@ export default function ForecastPage() {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 190,
+      width: 160,
       render: (status: ForecastStatus) => (
-        <Tag color={FORECAST_STATUS_COLORS[status]}>{FORECAST_STATUS_LABELS[status] || status}</Tag>
+        <Tooltip title={FORECAST_STATUS_FULL_FORMS[status]}>
+          <Tag color={FORECAST_STATUS_COLORS[status]} style={{ marginInlineEnd: 0 }}>{FORECAST_STATUS_LABELS[status] || status}</Tag>
+        </Tooltip>
       ),
     },
     {
       title: '',
       key: 'actions',
-      width: 80,
+      width: 72,
       render: (_: unknown, r: Forecast) => (
         <Space size={4}>
           <Tooltip title="Edit">
@@ -411,7 +397,9 @@ export default function ForecastPage() {
               {statusCounts.map((item) => (
                 <div key={item.status}>
                   <div style={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}>{item.count}</div>
-                  <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{item.label}</Text>
+                  <Tooltip title={FORECAST_STATUS_FULL_FORMS[item.status]}>
+                    <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{item.label}</Text>
+                  </Tooltip>
                 </div>
               ))}
             </div>
@@ -478,7 +466,7 @@ export default function ForecastPage() {
           loading={isLoading}
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} forecasts` }}
           size="small"
-          scroll={{ x: 1340 }}
+          scroll={{ x: 1090 }}
           locale={{ emptyText: search || fy || statusFilter || forecastStatusFilter
             ? 'No forecasts match the filters.'
             : 'No forecasts yet. Press New Forecast to add one.' }}
