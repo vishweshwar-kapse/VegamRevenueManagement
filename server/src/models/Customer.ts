@@ -72,6 +72,12 @@ export interface ICustomer extends Document {
   pan?: string;                           // Indian PAN (company level)
   defaultCurrency: Currency;
   defaultCreditPeriodDays: number;
+  /**
+   * Optional fixed realization rule, in place of the credit period: the expected
+   * cash date is dayOfMonth of the month monthsAfter months after the recognition
+   * month (e.g. 3 and 5: recognized in January → realized 5 April).
+   */
+  realizationRule?: { monthsAfter: number; dayOfMonth: number } | null;
   hqCountry?: string;
   hqCity?: string;
   corporateContacts: IContactPerson[];
@@ -182,6 +188,13 @@ const CustomerSchema = new Schema<ICustomer>(
       type: Number,
       default: 30,
       min: 0,
+    },
+    realizationRule: {
+      type: new Schema({
+        monthsAfter: { type: Number, required: true, min: 0, max: 24 },
+        dayOfMonth: { type: Number, required: true, min: 1, max: 31 },
+      }, { _id: false }),
+      default: null,
     },
     hqCountry: { type: String },
     hqCity: { type: String },

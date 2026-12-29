@@ -81,6 +81,10 @@ const toMilestoneRows = (sow: SOW): MilestoneRow[] =>
           : m.deliveryDate ? dayjs(m.deliveryDate) : null,
         realizationDate: m.realizationDate ? dayjs(m.realizationDate) : null,
       }))
+      // Date order, as saved; rows are not reordered while being edited.
+      .sort((a, b) =>
+        (a.recognitionMonth?.valueOf() ?? Number.MAX_SAFE_INTEGER) - (b.recognitionMonth?.valueOf() ?? Number.MAX_SAFE_INTEGER)
+        || (a.realizationDate?.valueOf() ?? Number.MAX_SAFE_INTEGER) - (b.realizationDate?.valueOf() ?? Number.MAX_SAFE_INTEGER))
     : [EMPTY_MILESTONE];
 
 function getId(value: string | { _id: string } | undefined): string {
@@ -240,7 +244,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
     selectedCustomerId, setSelectedCustomerId,
     selectedPlantId, setSelectedPlantId,
     currency: siteCurrency, setCurrency,
-    creditPeriodDays,
+    realizationRule,
     resetSelectors,
   } = useFormSelectors({ open });
   // A new SoW may override the site's currency; a saved SoW keeps the one it was created in.
@@ -464,7 +468,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
       // Realization follows the recognition month plus the credit period, unless set by hand.
       if (field === 'recognitionMonth') {
         next[index].realizationDate = realizationAfterRecognitionChange(
-          prev[index].recognitionMonth, value as Dayjs | null, prev[index].realizationDate, creditPeriodDays, 'day',
+          prev[index].recognitionMonth, value as Dayjs | null, prev[index].realizationDate, realizationRule, 'day',
         );
       }
       return next;
@@ -976,7 +980,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
               ...editingBreakdown,
               recognitionMonth: month,
               realizationMonth: realizationAfterRecognitionChange(
-                editingBreakdown.recognitionMonth, month, editingBreakdown.realizationMonth, creditPeriodDays, 'day',
+                editingBreakdown.recognitionMonth, month, editingBreakdown.realizationMonth, realizationRule, 'day',
               ),
             })}
           />
@@ -1619,7 +1623,7 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
                   style={{ width: '100%' }}
                   onChange={(month) => {
                     setLinkedMilestoneRealizationMonth(realizationAfterRecognitionChange(
-                      linkedMilestoneRecognitionMonth, month, linkedMilestoneRealizationMonth, creditPeriodDays, 'month',
+                      linkedMilestoneRecognitionMonth, month, linkedMilestoneRealizationMonth, realizationRule, 'month',
                     ));
                     setLinkedMilestoneRecognitionMonth(month);
                   }}

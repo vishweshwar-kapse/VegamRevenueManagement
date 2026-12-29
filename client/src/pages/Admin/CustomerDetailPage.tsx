@@ -15,6 +15,7 @@ import CustomerFormDrawer from './CustomerFormDrawer';
 import SitesTab from './tabs/SitesTab';
 import ContractCostsTab from './tabs/ContractCostsTab';
 import ContactsTab from './tabs/ContactsTab';
+import { describeRealizationRule } from '@/utils/creditPeriod';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -231,6 +232,11 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
           </Descriptions.Item>
           <Descriptions.Item label="Credit Period">
             {customer.defaultCreditPeriodDays} days
+          </Descriptions.Item>
+          <Descriptions.Item label="Realization Rule">
+            {customer.realizationRule
+              ? describeRealizationRule(customer.realizationRule)
+              : 'Recognition date + credit period'}
           </Descriptions.Item>
           {customer.notes && (
             <Descriptions.Item label="Notes" span={3}>{customer.notes}</Descriptions.Item>

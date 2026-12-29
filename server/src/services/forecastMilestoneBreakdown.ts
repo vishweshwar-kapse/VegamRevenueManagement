@@ -13,6 +13,7 @@ export interface ForecastMilestoneBreakdownItem {
   forecastMilestoneId: string;
   sowId?: string;
   sowNumber?: string;
+  sowStatus?: string;      // the SoW's current status (e.g. cancelled)
   sowMilestoneId?: string;
   sowMilestoneNo?: string;
   poId?: string;
@@ -259,6 +260,7 @@ function computeBreakdown(
           forecastMilestoneId,
           sowId: String(sow._id),
           sowNumber: sow.sowId,
+          sowStatus: currentSOWStatus(sow),
           sowMilestoneId,
           sowMilestoneNo: milestone.milestoneNo,
           description: milestone.description,
@@ -298,6 +300,7 @@ function computeBreakdown(
             forecastMilestoneId,
             sowId: String(sow._id),
             sowNumber: sow.sowId,
+            sowStatus: currentSOWStatus(sow),
             sowMilestoneId,
             sowMilestoneNo: milestone.milestoneNo,
             poId: String(poAllocation.po._id),
@@ -318,6 +321,7 @@ function computeBreakdown(
             forecastMilestoneId,
             sowId: String(sow._id),
             sowNumber: sow.sowId,
+            sowStatus: currentSOWStatus(sow),
             sowMilestoneId,
             sowMilestoneNo: milestone.milestoneNo,
             poId: String(poAllocation.po._id),

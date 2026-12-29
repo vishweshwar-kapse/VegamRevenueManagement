@@ -20,6 +20,7 @@ import InvoiceMilestoneAllocationDrawer from './InvoiceMilestoneAllocationDrawer
 import { AllocationFigure, MilestoneDetails, invoiceMilestoneColumns, sowMilestoneDetails } from './milestoneTable';
 import MilestoneReceiptsModal, { ReceiptRow } from './MilestoneReceiptsModal';
 import InvoiceStatusTag from './InvoiceStatusTag';
+import { creditPeriodDaysFor, defaultPayByDate, describeRealizationRule } from '@/utils/creditPeriod';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -207,24 +208,26 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
     return first?.currency || customerPOs[0]?.currency || 'USD';
   }, [lines, poById, customerPOs]);
 
-  // ── Pay-By auto-fill from the selected site's credit period ──────────────────
-  // The chosen Site (CustomerPlant) drives the credit period: its creditPeriodDays
-  // overrides the customer default; Pay By = Invoice Date + credit period.
-  const creditPeriodDays = useMemo(() => {
-    const plant = selectedPlantId ? plants.find((p) => p._id === selectedPlantId) : undefined;
-    const customer = customers.find((c) => c._id === selectedCustomerId);
-    return plant?.creditPeriodDays ?? customer?.defaultCreditPeriodDays ?? 30;
-  }, [selectedPlantId, plants, customers, selectedCustomerId]);
+  // ── Pay-By auto-fill ───────────────────────────────────────────────────────────
+  // The customer's fixed rule if it has one (e.g. 5th of the 3rd month after the
+  // invoice month), else Invoice Date + the site's (or customer's) credit period.
+  const selectedPlant = selectedPlantId ? plants.find((p) => p._id === selectedPlantId) : undefined;
+  const selectedCustomer = customers.find((c) => c._id === selectedCustomerId);
+  const payByRule = useMemo(() => {
+    const fixed = selectedCustomer?.realizationRule;
+    if (fixed) return `the customer's rule: ${describeRealizationRule(fixed).replace('recognition', 'the invoice month')}`;
+    return `site credit period (${creditPeriodDaysFor(selectedCustomer, selectedPlant) ?? 30} days)`;
+  }, [selectedCustomer, selectedPlant]);
 
   const invoiceDate = Form.useWatch('invoiceDate', form);
 
-  // Auto-populate Pay By for new invoices when the invoice date or credit period changes.
+  // Auto-populate Pay By for new invoices when the invoice date or the rule changes.
   // Edit mode keeps the invoice's saved pay-by date.
   useEffect(() => {
     if (!open || isEdit || !invoiceDate) return;
-    form.setFieldsValue({ payByDate: dayjs(invoiceDate).add(creditPeriodDays, 'day') });
+    form.setFieldsValue({ payByDate: defaultPayByDate(dayjs(invoiceDate), selectedCustomer, selectedPlant) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isEdit, invoiceDate, creditPeriodDays]);
+  }, [open, isEdit, invoiceDate, payByRule]);
 
   // Default the Site to the customer's default plant once its plants load (create mode).
   useEffect(() => {
@@ -799,7 +802,7 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
             extra={
               !isEdit && (
                 <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>
-                  Auto-set from site credit period ({creditPeriodDays} days)
+                  Auto-set from {payByRule}
                 </Text>
               )
             }

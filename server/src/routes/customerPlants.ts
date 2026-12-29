@@ -39,7 +39,7 @@ router.get('/', async (req: AuthRequest, res: Response, next: NextFunction): Pro
 router.get('/:id', async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const plant = await CustomerPlant.findById(req.params.id)
-      .populate('customerId', 'name code defaultCurrency defaultCreditPeriodDays')
+      .populate('customerId', 'name code defaultCurrency defaultCreditPeriodDays realizationRule')
       .populate('createdBy', 'name email');
 
     if (!plant) {

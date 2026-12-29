@@ -57,8 +57,8 @@ export default function MilestoneReceiptsModal({ open, title, currency, invoiced
     ...prev,
     {
       amount: Math.max(round2(invoicedAmount - prev.reduce((sum, row) => sum + (Number(row.amount) || 0), 0)), 0),
-      // Today, unless the milestone is recognized later: then it has no valid date yet.
-      date: recognition && recognition.isAfter(dayjs(), 'day') ? undefined : dayjs().format('YYYY-MM-DD'),
+      // Today, or the recognition date when the milestone is recognized later.
+      date: (recognition && recognition.isAfter(dayjs(), 'day') ? recognition : dayjs()).format('YYYY-MM-DD'),
     },
   ]);
 
@@ -101,7 +101,8 @@ export default function MilestoneReceiptsModal({ open, title, currency, invoiced
             value={row.date ? dayjs(row.date) : null}
             format="DD MMM YYYY"
             allowClear={false}
-            disabledDate={(d) => d.isAfter(dayjs(), 'day') || (!!recognition && d.isBefore(recognition, 'day'))}
+            // Any date from the milestone's recognition date on, future dates included.
+            disabledDate={(d) => !!recognition && d.isBefore(recognition, 'day')}
             status={(showErrors && !row.date) || beforeRecognition(row.date) ? 'error' : undefined}
             style={{ width: '100%' }}
             onChange={(next) => update(index, { date: next ? next.format('YYYY-MM-DD') : undefined })}

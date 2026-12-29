@@ -136,6 +136,8 @@ export interface Customer {
   pan?: string;
   defaultCurrency: Currency;
   defaultCreditPeriodDays: number;
+  /** Fixed realization rule in place of the credit period (e.g. 5th of the 3rd month). */
+  realizationRule?: { monthsAfter: number; dayOfMonth: number } | null;
   hqCountry?: string;
   hqCity?: string;
   corporateContacts: ContactPerson[];
@@ -246,6 +248,7 @@ export interface ForecastMilestoneBreakdownItem {
   amount: number;
   receivedAmount?: number;
   receivedDate?: string;   // latest receipt's date (invoice stage)
+  sowStatus?: string;      // the SoW's current status (e.g. cancelled)
   receipts?: InvoiceReceipt[]; // each amount received, with its date (invoice stage)
 }
 

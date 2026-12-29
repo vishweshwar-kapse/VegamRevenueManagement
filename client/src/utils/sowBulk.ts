@@ -8,7 +8,7 @@ import {
 } from './excelBulk';
 import {
   idOf, headersMatch, OLD_TEMPLATE_MESSAGE, readDataRows, groupBy, checkSameAcrossRows, groupFailures,
-  recognitionDateOf, defaultRealizationDate, creditDaysOf, siteCurrencyOf, BulkParseResult,
+  recognitionDateOf, defaultRealizationDate, realizationRuleOf, siteCurrencyOf, BulkParseResult,
 } from './bulkRules';
 
 /**
@@ -230,7 +230,7 @@ export async function parseAndValidate(file: File, ref: SowRefData): Promise<Par
     }
 
     // Milestones, one per row.
-    const creditDays = creditDaysOf(customer, plant);
+    const realizationRule = realizationRuleOf(customer, plant);
     const usedInSow = new Set<string>();
     const milestones = group.map((row) => {
       const description = row.get(COL.msDescription);
@@ -256,10 +256,10 @@ export async function parseAndValidate(file: File, ref: SowRefData): Promise<Par
           row.error(COL.realizationDate, `Realization Date cannot be before the recognition date (${recognitionDateOf(recognition.iso)}, the last Friday of the recognition month)`);
         } else realizationDate = realization.iso;
       } else if ('iso' in recognition) {
-        if (creditDays === undefined) {
+        if (realizationRule === undefined) {
           row.error(COL.realizationDate, 'Realization Date is required: no credit period is set for this site or customer');
         } else {
-          realizationDate = defaultRealizationDate(recognition.iso, creditDays);
+          realizationDate = defaultRealizationDate(recognition.iso, realizationRule);
         }
       }
 

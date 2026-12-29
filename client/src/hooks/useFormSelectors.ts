@@ -5,7 +5,7 @@ import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
 import { Entity, Customer, CustomerPlant, Currency } from '@/types';
 import { useAuthStore } from '@/store/authStore';
-import { creditPeriodDaysFor } from '@/utils/creditPeriod';
+import { realizationRuleFor, RealizationRule } from '@/utils/creditPeriod';
 
 interface Options {
   /** Whether the parent drawer/modal is open — gates all queries. */
@@ -24,7 +24,7 @@ interface FormSelectorsResult {
   currency: Currency;
   setCurrency: (c: Currency) => void;
   /** Credit period in calendar days for the selected site / customer (undefined if none is set). */
-  creditPeriodDays: number | undefined;
+  realizationRule: RealizationRule | undefined;
   /** Reset all selector state to initial values (call on drawer close / create-mode reset). */
   resetSelectors: () => void;
 }
@@ -88,7 +88,8 @@ export function useFormSelectors({ open }: Options): FormSelectorsResult {
     }
   }, [selectedPlantId, plants, customers, selectedCustomerId]);
 
-  const creditPeriodDays = creditPeriodDaysFor(
+  // How a milestone's realization date defaults from its recognition month.
+  const realizationRule = realizationRuleFor(
     customers.find((c) => c._id === selectedCustomerId),
     plants.find((p) => p._id === selectedPlantId),
   );
@@ -110,7 +111,7 @@ export function useFormSelectors({ open }: Options): FormSelectorsResult {
     setSelectedPlantId,
     currency,
     setCurrency,
-    creditPeriodDays,
+    realizationRule,
     resetSelectors,
   };
 }

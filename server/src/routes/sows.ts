@@ -89,6 +89,11 @@ function normalizeSOWMilestones(
     nextSequence += 1;
   }
 
+  // Saved in date order (recognition, then realization); forms keep the order the
+  // user works in until they save.
+  normalized.sort((x, y) => x.recognitionDate.getTime() - y.recognitionDate.getTime()
+    || x.realizationDate.getTime() - y.realizationDate.getTime());
+
   return {
     milestones: normalized,
     nextSequence: Math.max(nextSequence, ...Array.from(usedSequences, (sequence) => sequence + 1)),

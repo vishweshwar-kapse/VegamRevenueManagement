@@ -6,6 +6,7 @@ import {
   parseAmount, parseDate, writeFailedRows, FailedRow,
 } from './excelBulk';
 import { idOf, headersMatch, OLD_TEMPLATE_MESSAGE, readDataRows, BulkParseResult } from './bulkRules';
+import { defaultPayByDate } from './creditPeriod';
 
 /**
  * Bulk upload for Invoices. One spreadsheet row = one draft invoice billing one
@@ -36,7 +37,6 @@ const COL = {
 
 const WIDTHS = [16, 16, 14, 14, 16, 14, 30, 12, 18, 30, 28];
 const SHEET_NAME = 'Invoices';
-const DEFAULT_CREDIT_DAYS = 30;
 
 export interface InvoiceRefData {
   customers: Customer[];
@@ -79,7 +79,7 @@ async function buildWorkbook(ref: InvoiceRefData, dataRows: FailedRow[] = []): P
     [COL.customerCode]: 'Required. Pick a Customer Code (see Reference sheet).',
     [COL.siteCode]: "Optional. Billing site; must belong to the customer. Blank takes the PO's site, else the customer's default site.",
     [COL.invoiceDate]: 'Required. Invoice date, e.g. 2026-04-15.',
-    [COL.payByDate]: "Optional. Payment due date. Blank takes the invoice date plus the site's credit period, as the form does.",
+    [COL.payByDate]: "Optional. Payment due date. Blank takes the customer's fixed rule if it has one (e.g. 5th of the 3rd month), else the invoice date plus the site's credit period, as the form does.",
     [COL.poNumber]: 'Required. PO being billed: one of the customer\'s POs that is not cancelled and has value left to invoice.',
     [COL.amount]: "Required. Amount to invoice (number > 0, before tax). It is spread over the PO's milestones, earliest first, and cannot exceed what is still to be invoiced on the PO.",
     [COL.lineDescription]: "Optional. Blank takes the billed milestones' descriptions.",
@@ -193,8 +193,7 @@ export async function parseAndValidate(file: File, ref: InvoiceRefData): Promise
       if ('error' in payResult) row.error(COL.payByDate, payResult.error);
       else payByDate = payResult.iso;
     } else if (invoiceDate) {
-      const creditDays = plant?.creditPeriodDays ?? customer?.defaultCreditPeriodDays ?? DEFAULT_CREDIT_DAYS;
-      payByDate = dayjs(invoiceDate).add(creditDays, 'day').format('YYYY-MM-DD');
+      payByDate = defaultPayByDate(dayjs(invoiceDate), customer, plant).format('YYYY-MM-DD');
     }
 
     const amountResult = parseAmount(row.value(COL.amount));

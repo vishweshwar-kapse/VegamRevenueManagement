@@ -56,13 +56,23 @@ function getRealizationDate(month: Dayjs | null): string | null {
   return month?.startOf('month').format('YYYY-MM-DD') ?? null;
 }
 
+/** A forecast's revenue entries as editable rows, in date order (recognition, then realization). */
 function toRevenueEntryRows(forecast: Forecast): RevenueEntryRow[] {
-  return (forecast.revenueEntries || []).map((entry) => ({
-    milestoneId: entry.milestoneId,
-    recognitionMonth: dayjs(entry.recognitionDate.slice(0, 10)),
-    realizationDate: dayjs(entry.realizationDate.slice(0, 10)).startOf('month'),
-    amount: entry.amount,
-  }));
+  return [...(forecast.revenueEntries || [])]
+    .sort((a, b) => a.recognitionDate.localeCompare(b.recognitionDate) || a.realizationDate.localeCompare(b.realizationDate))
+    .map((entry) => ({
+      milestoneId: entry.milestoneId,
+      recognitionMonth: dayjs(entry.recognitionDate.slice(0, 10)),
+      realizationDate: dayjs(entry.realizationDate.slice(0, 10)).startOf('month'),
+      amount: entry.amount,
+    }));
+}
+
+/** Rows in date order (recognition, then realization), as they are once saved. */
+function inDateOrder(rows: RevenueEntryRow[]): RevenueEntryRow[] {
+  return [...rows].sort((a, b) =>
+    (a.recognitionMonth?.valueOf() ?? Number.MAX_SAFE_INTEGER) - (b.recognitionMonth?.valueOf() ?? Number.MAX_SAFE_INTEGER)
+    || (a.realizationDate?.valueOf() ?? Number.MAX_SAFE_INTEGER) - (b.realizationDate?.valueOf() ?? Number.MAX_SAFE_INTEGER));
 }
 
 function getFYQuarter(month: Dayjs | null): { fy: string; quarter: string } | null {
@@ -215,7 +225,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
     selectedCustomerId, setSelectedCustomerId,
     selectedPlantId, setSelectedPlantId,
     currency, setCurrency,
-    creditPeriodDays,
+    realizationRule,
     resetSelectors,
   } = useFormSelectors({ open });
 
@@ -332,7 +342,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
       // Realization follows the recognition month plus the credit period, unless set by hand.
       if (field === 'recognitionMonth') {
         next[index].realizationDate = realizationAfterRecognitionChange(
-          prev[index].recognitionMonth, value as Dayjs | null, prev[index].realizationDate, creditPeriodDays, 'month',
+          prev[index].recognitionMonth, value as Dayjs | null, prev[index].realizationDate, realizationRule, 'month',
         );
       }
       return next;
@@ -480,7 +490,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
           revenueEntries: payloadEntries,
           projection: updatedEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0),
         });
-        setRevenueEntries(updatedEntries);
+        setRevenueEntries(inDateOrder(updatedEntries));
         form.setFieldValue('projection', updatedEntries.reduce((sum, entry) => sum + (entry.amount || 0), 0));
       } else if (row.sowId && row.sowMilestoneId) {
         const sowResponse = await sowsApi.getById(row.sowId);
@@ -566,12 +576,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
       const savedForecast = response.data.data;
       if (!savedForecast) throw new Error('The saved forecast was not returned');
 
-      setRevenueEntries((savedForecast.revenueEntries || []).map((entry) => ({
-        milestoneId: entry.milestoneId,
-        recognitionMonth: dayjs(entry.recognitionDate.slice(0, 10)),
-        realizationDate: dayjs(entry.realizationDate.slice(0, 10)).startOf('month'),
-        amount: entry.amount,
-      })));
+      setRevenueEntries(toRevenueEntryRows(savedForecast));
       form.setFieldValue('projection', savedForecast.projection ?? projection);
       setAddMilestoneOpen(false);
       setNewMilestoneAmount(null);
@@ -688,16 +693,9 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
   };
 
   const grandTotal = scheduleTotal;
-  const orderedRevenueEntries = revenueEntries
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => {
-      const aPeriod = getFYQuarter(a.row.recognitionMonth);
-      const bPeriod = getFYQuarter(b.row.recognitionMonth);
-      if (!aPeriod) return bPeriod ? 1 : a.index - b.index;
-      if (!bPeriod) return -1;
-      return aPeriod.fy.localeCompare(bPeriod.fy)
-        || (a.row.recognitionMonth?.valueOf() || 0) - (b.row.recognitionMonth?.valueOf() || 0);
-    });
+  // Rows stay where the user put them while editing; they are put in date order
+  // when the forecast is saved (and when it is opened).
+  const orderedRevenueEntries = revenueEntries.map((row, index) => ({ row, index }));
 
   const entryColumns = [
     {
@@ -833,7 +831,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
               ...editingBreakdown,
               recognitionMonth: month,
               realizationMonth: realizationAfterRecognitionChange(
-                editingBreakdown.recognitionMonth, month, editingBreakdown.realizationMonth, creditPeriodDays, 'month',
+                editingBreakdown.recognitionMonth, month, editingBreakdown.realizationMonth, realizationRule, 'month',
               ),
             })}
           />
@@ -1270,7 +1268,7 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
                   style={{ width: '100%' }}
                   onChange={(month) => {
                     setNewMilestoneRealizationMonth(realizationAfterRecognitionChange(
-                      newMilestoneRecognitionMonth, month, newMilestoneRealizationMonth, creditPeriodDays, 'month',
+                      newMilestoneRecognitionMonth, month, newMilestoneRealizationMonth, realizationRule, 'month',
                     ));
                     setNewMilestoneRecognitionMonth(month);
                   }}

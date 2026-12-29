@@ -53,14 +53,13 @@ export function receiptsOf(allocation: ReceiptHolder): StoredReceipt[] {
 
 /**
  * Check receipts sent by the client: each needs an amount above zero and a date
- * that is not in the future, and together they cannot exceed the invoiced amount.
+ * (any date; the recognition-date check is separate), and together they cannot
+ * exceed the invoiced amount.
  * Returned sorted by date.
  */
 export function parseReceipts(input: unknown, invoicedAmount: number): Receipt[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) throw createError('Receipts must be a list', 400);
-  const endOfToday = new Date();
-  endOfToday.setUTCHours(23, 59, 59, 999);
 
   const receipts = input.map((raw: { amount?: unknown; date?: unknown; note?: unknown }) => {
     const amount = round2(Number(raw?.amount));
@@ -68,7 +67,6 @@ export function parseReceipts(input: unknown, invoicedAmount: number): Receipt[]
     if (!raw?.date) throw createError('Each receipt needs a received date', 400);
     const date = new Date(String(raw.date));
     if (Number.isNaN(date.getTime())) throw createError('Received date must be a valid date', 400);
-    if (date > endOfToday) throw createError('Received date cannot be in the future', 400);
     const note = typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim().slice(0, 200) : undefined;
     return { amount, date, ...(note ? { note } : {}) };
   });

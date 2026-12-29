@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { describeRealizationRule } from '@/utils/creditPeriod';
 import {
   Drawer, Form, Input, Select, InputNumber, Button, Divider,
   Typography, message,
@@ -11,6 +12,13 @@ import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
+/** Form values: the realization rule is edited as a type plus two numbers. */
+type FormValues = CreateCustomerPayload & {
+  realizationRuleType?: 'credit' | 'fixed';
+  realizationMonthsAfter?: number;
+  realizationDayOfMonth?: number;
+};
+
 interface Props {
   open: boolean;
   customer: Customer | null;  // null = create mode
@@ -20,7 +28,10 @@ interface Props {
 
 export default function CustomerFormDrawer({ open, customer, onClose, onSuccess }: Props) {
   const drawerWidth = useFormDrawerWidth();
-  const [form] = Form.useForm<CreateCustomerPayload>();
+  const [form] = Form.useForm<FormValues>();
+  const ruleType = Form.useWatch('realizationRuleType', form);
+  const monthsAfter = Form.useWatch('realizationMonthsAfter', form);
+  const dayOfMonth = Form.useWatch('realizationDayOfMonth', form);
   const isEdit = !!customer;
 
   useEffect(() => {
@@ -36,13 +47,19 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
           pan: customer.pan,
           defaultCurrency: customer.defaultCurrency,
           defaultCreditPeriodDays: customer.defaultCreditPeriodDays,
+          realizationRuleType: customer.realizationRule ? 'fixed' : 'credit',
+          realizationMonthsAfter: customer.realizationRule?.monthsAfter ?? 3,
+          realizationDayOfMonth: customer.realizationRule?.dayOfMonth ?? 5,
           hqCountry: customer.hqCountry,
           hqCity: customer.hqCity,
           notes: customer.notes,
         });
       } else {
         form.resetFields();
-        form.setFieldsValue({ defaultCurrency: 'USD', defaultCreditPeriodDays: 30 });
+        form.setFieldsValue({
+          defaultCurrency: 'USD', defaultCreditPeriodDays: 30,
+          realizationRuleType: 'credit', realizationMonthsAfter: 3, realizationDayOfMonth: 5,
+        });
       }
     }
   }, [open, customer, form]);
@@ -74,8 +91,13 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
     },
   });
 
-  const handleSubmit = (values: CreateCustomerPayload) => {
-    mutation.mutate(values);
+  const handleSubmit = ({ realizationRuleType, realizationMonthsAfter, realizationDayOfMonth, ...values }: FormValues) => {
+    mutation.mutate({
+      ...values,
+      realizationRule: realizationRuleType === 'fixed'
+        ? { monthsAfter: Number(realizationMonthsAfter), dayOfMonth: Number(realizationDayOfMonth) }
+        : null,
+    });
   };
 
   return (
@@ -232,6 +254,46 @@ export default function CustomerFormDrawer({ open, customer, onClose, onSuccess 
             placeholder="30"
           />
         </Form.Item>
+
+        <Form.Item
+          name="realizationRuleType"
+          label="Realization Date Rule"
+          extra="How a milestone's expected cash (realization) date is filled in from its recognition month. Applies to new or changed milestones; it can still be changed by hand."
+        >
+          <Select
+            options={[
+              { value: 'credit', label: 'Recognition date + credit period' },
+              { value: 'fixed', label: 'Fixed day of a later month' },
+            ]}
+          />
+        </Form.Item>
+        {ruleType === 'fixed' && (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', columnGap: 12 }}>
+              <Form.Item
+                name="realizationMonthsAfter"
+                label="Months after recognition"
+                rules={[{ required: true, message: 'Required' }]}
+              >
+                <InputNumber min={0} max={24} precision={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item
+                name="realizationDayOfMonth"
+                label="Day of that month"
+                rules={[{ required: true, message: 'Required' }]}
+              >
+                <InputNumber min={1} max={31} precision={0} style={{ width: '100%' }} />
+              </Form.Item>
+            </div>
+            {monthsAfter != null && dayOfMonth != null && (
+              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: -12, marginBottom: 16 }}>
+                Realization on the {describeRealizationRule({ monthsAfter, dayOfMonth })}
+                {monthsAfter === 3 && dayOfMonth === 5 ? ' (e.g. recognized in January → 5 April).' : '.'}
+                {' '}Used instead of the credit period at every site of this customer.
+              </Text>
+            )}
+          </>
+        )}
 
         {/* ── Notes ─────────────────────────────────────────────────── */}
         <Form.Item name="notes" label="Notes">

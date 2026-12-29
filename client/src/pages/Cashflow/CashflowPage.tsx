@@ -246,8 +246,11 @@ function buildMatrix(
 
           if (milestoneItems.length > 0) {
             for (const milestone of milestoneItems) {
+              // Cancelled forecasts and cancelled SoWs are no longer expected.
               const includeProjected = row.key === 'projected'
-                && (milestone.stage === 'forecast_only' || milestone.stage === 'sow_only');
+                && forecast.status !== 'forecast_cancelled'
+                && (milestone.stage === 'forecast_only'
+                  || (milestone.stage === 'sow_only' && milestone.sowStatus !== 'cancelled'));
               // PO in place, no invoice yet → Order Booked; invoice raised → Accounts Receivable.
               const includeRecognized = (row.key === 'orderBooked' && milestone.stage === 'po_only')
                 || (row.key === 'receivables' && milestone.stage === 'invoiced');
@@ -289,7 +292,7 @@ function buildMatrix(
             }
           } else {
             const quarterAmount = row.key === 'projected'
-              ? fQuarterAmount(forecast, quarter, 'projected')
+              ? (forecast.status === 'forecast_cancelled' ? 0 : fQuarterAmount(forecast, quarter, 'projected'))
               // Older forecasts have no milestones: their PO-signed share counts as Order Booked.
               : row.key === 'orderBooked'
                 ? fQuarterAmount(forecast, quarter, 'signed')
@@ -768,7 +771,7 @@ export default function CashflowPage() {
               overlayStyle={{ maxWidth: 460 }}
               title={(
                 <ul style={{ margin: 0, paddingLeft: 18 }}>
-                  <li>Forecast and SoW milestones are Projected.</li>
+                  <li>Forecast and SoW milestones are Projected; cancelled forecasts and cancelled SoWs are left out.</li>
                   <li>Milestones with a PO but no invoice are Recognized - Order Booked (PO).</li>
                   <li>The part of an invoiced milestone not yet received is Recognized - Accounts Receivable (Invoiced).</li>
                   <li>Received invoice amounts appear in the Realized row only, each receipt in the month of its received date, so no amount is counted twice.</li>

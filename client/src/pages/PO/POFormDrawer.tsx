@@ -95,7 +95,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
     plants,
     selectedCustomerId, setSelectedCustomerId,
     selectedPlantId, setSelectedPlantId,
-    creditPeriodDays,
+    realizationRule,
     resetSelectors,
   } = useFormSelectors({ open });
 
@@ -425,7 +425,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
             if (!month) return;
             // Realization follows the recognition month plus the credit period, unless set by hand.
             const realization = realizationAfterRecognitionChange(
-              toMonth(value), month, toMonth(row.realizationDate), creditPeriodDays, 'month',
+              toMonth(value), month, toMonth(row.realizationDate), realizationRule, 'month',
             );
             updateMilestoneDates(row.sowMilestoneId, {
               recognitionDate: lastFridayOf(month),

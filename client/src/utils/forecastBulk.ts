@@ -6,7 +6,7 @@ import {
 } from './excelBulk';
 import {
   idOf, headersMatch, OLD_TEMPLATE_MESSAGE, readDataRows, groupBy, checkSameAcrossRows, groupFailures,
-  recognitionDateOf, defaultRealizationDate, creditDaysOf, BulkParseResult, CheckedRow,
+  recognitionDateOf, defaultRealizationDate, creditDaysOf, realizationRuleOf, BulkParseResult, CheckedRow,
 } from './bulkRules';
 
 export type { FailedRow };
@@ -234,7 +234,7 @@ export async function parseAndValidate(file: File, ref: ForecastRefData): Promis
 
     // Milestones, one per row — the form needs a recognition month, a
     // realization month and a positive amount on each.
-    const creditDays = creditDaysOf(customer, plant);
+    const realizationRule = realizationRuleOf(customer, plant);
     const entries = group.map((row: CheckedRow) => {
       const recognition = parseDate(row.value(COL.recognitionMonth));
       if ('error' in recognition) {
@@ -248,10 +248,10 @@ export async function parseAndValidate(file: File, ref: ForecastRefData): Promis
           row.error(COL.realizationMonth, 'Realization Month cannot be before the Recognition Month');
         } else realizationDate = realization.iso.slice(0, 8) + '01';
       } else if ('iso' in recognition) {
-        if (creditDays === undefined) {
+        if (realizationRule === undefined) {
           row.error(COL.realizationMonth, 'Realization Month is required: no credit period is set for this site or customer');
         } else {
-          realizationDate = defaultRealizationDate(recognition.iso, creditDays).slice(0, 8) + '01';
+          realizationDate = defaultRealizationDate(recognition.iso, realizationRule).slice(0, 8) + '01';
         }
       }
       const amountResult = parseAmount(row.value(COL.amount));

@@ -1,7 +1,7 @@
 import type ExcelJS from 'exceljs';
 import dayjs from 'dayjs';
 import { Customer, CustomerPlant } from '@/types';
-import { creditPeriodDaysFor } from './creditPeriod';
+import { autoRealizationDate, creditPeriodDaysFor, realizationRuleFor, RealizationRule } from './creditPeriod';
 import { cellToString, FailedRow } from './excelBulk';
 
 /**
@@ -37,9 +37,12 @@ export function recognitionDateOf(iso: string): string {
 /** Credit period of a site (its own, else its customer's), or undefined when neither is set. */
 export const creditDaysOf = (customer?: Customer, plant?: CustomerPlant) => creditPeriodDaysFor(customer, plant);
 
-/** Expected cash-in date: the recognition date plus the credit period, as the forms default it. */
-export function defaultRealizationDate(recognitionIso: string, creditDays: number): string {
-  return dayjs(recognitionDateOf(recognitionIso)).add(creditDays, 'day').format('YYYY-MM-DD');
+/** How realization defaults for a site: its customer's fixed rule, else the credit period. */
+export const realizationRuleOf = (customer?: Customer, plant?: CustomerPlant) => realizationRuleFor(customer, plant);
+
+/** Expected cash-in date from the recognition month and the realization rule, as the forms default it. */
+export function defaultRealizationDate(recognitionIso: string, rule: RealizationRule): string {
+  return autoRealizationDate(dayjs(recognitionIso), rule)!.format('YYYY-MM-DD');
 }
 
 /** A site's currency, else its customer's default, as the forms choose it. */
