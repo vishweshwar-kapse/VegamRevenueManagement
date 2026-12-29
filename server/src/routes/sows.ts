@@ -769,6 +769,22 @@ router.put(
         const newForecastId = forecastId ? new mongoose.Types.ObjectId(forecastId) : undefined;
         const previousForecastId = sow.forecastId;
 
+        // A SoW with a PO must stay linked to a forecast.
+        if (!newForecastId && previousForecastId) {
+          const poCount = await PO.countDocuments({
+            isActive: true,
+            status: { $ne: 'cancelled' },
+            'allocations.sowId': sow._id,
+          });
+          if (poCount > 0) {
+            res.status(400).json({
+              success: false,
+              message: 'This SoW has a PO, so it must stay linked to a forecast. Link it to another forecast instead of removing it.',
+            });
+            return;
+          }
+        }
+
         // A forecast may back many SOWs. Keep its reverse link in sync without
         // disturbing links to other SOWs.
         if (String(previousForecastId || '') !== String(newForecastId || '')) {

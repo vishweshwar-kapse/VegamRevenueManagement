@@ -10,6 +10,7 @@ import { FISCAL_QUARTERS, fiscalQuarterOf, fiscalYearOf } from '../utils/fiscalY
 import { buildForecastFyView, belongsToFy } from '../services/forecastCarryOver';
 import { createCurrencyConverter, CurrencyConverter, monthKeyOf, monthLabel } from '../services/currencyConversion';
 import { overdueState, receiptsOf } from '../services/receipts';
+import { currentSOWStatus } from '../services/forecastMilestoneBreakdown';
 
 const router = Router();
 router.use(protect);
@@ -65,46 +66,65 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     const inFy = (date?: Date | string | null) => !!date && fiscalYearOf(new Date(date)) === fy;
 
     // ── Tile 1 · Revenue Outlook ──────────────────────────────────────────────
-    // Forecast revenue amounts whose recognition date falls in the FY, whatever
-    // the forecast's own FY. No carry-over. Each amount is converted at the rate
-    // of its recognition month. Forecasts saved before revenue entries existed
-    // only hold a quarterly plan, which is used as is.
-    // Cancelled forecasts are left out, and so are revenue amounts mapped to
-    // milestones of a cancelled SoW.
+    // Revenue expected to be recognized in the FY, each amount at its latest stage
+    // and counted once:
+    //  - SoW milestones of SoWs that are not cancelled (with or without a forecast),
+    //    at the SoW milestone's recognition date;
+    //  - forecast milestone amounts not yet taken up by such a SoW milestone, at the
+    //    forecast's recognition date. Cancelled forecasts are left out, and so are
+    //    forecast milestones mapped to a cancelled SoW;
+    //  - forecasts saved before revenue entries existed: their quarterly plan, unless
+    //    a SoW already stands for them.
+    // Each amount is converted at the rate of its recognition month.
     const outlookForecasts = allForecasts.filter((f) => f.status !== 'forecast_cancelled');
-    const cancelledSows = await SOW.find({
-      isActive: true,
-      status: 'cancelled',
-      forecastId: { $in: outlookForecasts.map((f) => f._id) },
-    }).select('forecastId milestones.forecastMilestoneId').lean();
-    const cancelledMilestones = new Set<string>();
-    for (const sow of cancelledSows) {
+    const outlookSows = await SOW.find({ isActive: true, ...siteFilter })
+      .select('forecastId status signedValue currency milestones').lean();
+    const forecastCurrencyOf = new Map(allForecasts.map((f) => [String(f._id), f.currency]));
+
+    const qTotals = { q1: 0, q2: 0, q3: 0, q4: 0 };
+    const addOutlook = (amount: number, currency: string | undefined, date: Date | string) => {
+      const when = new Date(date);
+      qTotals[fiscalQuarterOf(when)] += fx.convert(amount, currency, monthKeyOf(when));
+    };
+    const coveredBySow = new Map<string, number>();      // forecast milestone → SoW amounts
+    const cancelledMilestones = new Set<string>();         // forecast milestones on a cancelled SoW
+    const forecastsWithSow = new Set<string>();
+    for (const sow of outlookSows) {
+      const cancelled = currentSOWStatus(sow as any) === 'cancelled';
+      if (!cancelled && sow.forecastId) forecastsWithSow.add(String(sow.forecastId));
       for (const m of sow.milestones || []) {
-        if (m.forecastMilestoneId) cancelledMilestones.add(`${sow.forecastId}:${m.forecastMilestoneId}`);
+        const key = sow.forecastId && m.forecastMilestoneId ? `${sow.forecastId}:${m.forecastMilestoneId}` : undefined;
+        if (cancelled) {
+          if (key) cancelledMilestones.add(key);
+          continue;
+        }
+        const amount = Number(m.amount) || 0;
+        if (key) coveredBySow.set(key, (coveredBySow.get(key) || 0) + amount);
+        if (amount <= 0 || !m.recognitionDate || !inFy(m.recognitionDate)) continue;
+        addOutlook(amount, sow.currency || (sow.forecastId ? forecastCurrencyOf.get(String(sow.forecastId)) : undefined), m.recognitionDate);
       }
     }
 
-    const qTotals = { q1: 0, q2: 0, q3: 0, q4: 0 };
-    let outlookForecastCount = 0;
+    const outlookForecastIds = new Set<string>();
     for (const forecast of outlookForecasts) {
-      let counted = false;
       if (forecast.revenueEntries?.length) {
         for (const entry of forecast.revenueEntries) {
-          if (!inFy(entry.recognitionDate)) continue;
-          if (entry.milestoneId && cancelledMilestones.has(`${forecast._id}:${entry.milestoneId}`)) continue;
-          const date = new Date(entry.recognitionDate);
-          qTotals[fiscalQuarterOf(date)] += fx.convert(Number(entry.amount) || 0, forecast.currency, monthKeyOf(date));
-          if (Number(entry.amount) > 0) counted = true;
+          const key = entry.milestoneId ? `${forecast._id}:${entry.milestoneId}` : undefined;
+          if (key && cancelledMilestones.has(key)) continue;
+          const open = (Number(entry.amount) || 0) - (key ? coveredBySow.get(key) || 0 : 0);
+          if (open <= 0.005 || !inFy(entry.recognitionDate)) continue;
+          addOutlook(open, forecast.currency, entry.recognitionDate);
+          outlookForecastIds.add(String(forecast._id));
         }
-      } else {
+      } else if (!forecastsWithSow.has(String(forecast._id))) {
         const plan = (forecast.distributions || []).find((d) => d.fy === fy);
         for (const q of FISCAL_QUARTERS) {
           qTotals[q] += fx.convertQuarter(Number(plan?.[q]) || 0, forecast.currency, fy, q);
-          if (Number(plan?.[q]) > 0) counted = true;
+          if (Number(plan?.[q]) > 0) outlookForecastIds.add(String(forecast._id));
         }
       }
-      if (counted) outlookForecastCount += 1;
     }
+    const outlookForecastCount = outlookForecastIds.size;
     const totalForecastValue = FISCAL_QUARTERS.reduce((s, q) => s + qTotals[q], 0);
 
     const activeSiteIds     = [...new Set(fyForecasts.map((f) => String(f.plantId)))];

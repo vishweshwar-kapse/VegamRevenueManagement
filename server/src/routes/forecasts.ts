@@ -13,6 +13,7 @@ import { createError } from '../middleware/errorHandler';
 import { buildForecastFyView, forecastFyFilter, belongsToFy } from '../services/forecastCarryOver';
 import { buildForecastMilestoneBreakdown, buildMilestoneStatusSummaries } from '../services/forecastMilestoneBreakdown';
 import { recordStatusChange } from '../services/statusActivity';
+import { syncForecastStatuses } from '../services/forecastStatus';
 import { alignForecastCurrency, currencyOfSOW } from '../services/currencyRules';
 import {
   formatMilestoneId,
@@ -477,7 +478,8 @@ router.post(
         fy: fiscalYearOf(new Date(forecastDate)),
         totalValue,
         currency,
-        status: status || 'forecast_projected',
+        // Only Cancelled is chosen by the user; otherwise the status follows the milestones.
+        status: status === 'forecast_cancelled' ? status : 'forecast_projected',
         ownerId: req.user?._id,
         distributions: enrichedDistributions,
         revenueEntries: revenueEntryItems,
@@ -587,7 +589,10 @@ router.put(
       }
       if (notes !== undefined) forecast.notes = notes;
       if (projection !== undefined) forecast.projection = Number(projection);
-      if (status !== undefined) forecast.status = status;
+      // Only Cancelled is chosen by the user. Any other choice leaves the status to follow
+      // the milestones (worked out after saving), which also reopens a cancelled Forecast.
+      if (status === 'forecast_cancelled') forecast.status = status;
+      else if (status !== undefined && previousStatus === 'forecast_cancelled') forecast.status = 'forecast_projected';
 
       if (revenueEntries !== undefined) {
         if (revenueEntries.some((entry: { amount: number }) => Number(entry.amount) <= 0)) {
@@ -863,6 +868,11 @@ router.put(
       });
 
       await forecast.save();
+      if (forecast.status !== 'forecast_cancelled') {
+        const synced = await syncForecastStatuses({ forecastIds: [String(forecast._id)], record: false });
+        const followed = synced.get(String(forecast._id));
+        if (followed) forecast.status = followed;
+      }
       await recordStatusChange({
         entityType: 'forecast',
         entity: forecast,

@@ -591,8 +591,10 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
 
   // Keep the figures to fill in on screen; on a phone they would cover the whole table.
   const pinned = isMobile ? undefined : 'right' as const;
+  // All milestones of an invoice are on the one PO picked above, so no PO column.
+  const detailColumns = invoiceMilestoneColumns.filter((column) => column.key !== 'poNumber');
   const columns = [
-    ...invoiceMilestoneColumns,
+    ...detailColumns,
     {
       title: `Milestone Allocation (${currency})`,
       dataIndex: 'pendingAmount',
@@ -879,23 +881,23 @@ export default function InvoiceFormDrawer({ open, invoice, onClose, onSuccess }:
             locale={{ emptyText: 'Assign this PO to SoW milestones before invoicing it.' }}
             summary={() => (
               <Table.Summary.Row>
-                <Table.Summary.Cell index={0} colSpan={8}>
+                <Table.Summary.Cell index={0} colSpan={detailColumns.length}>
                   <Text strong style={{ fontSize: FONT_SIZE.sm }}>Total ({currency})</Text>
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={8} align="right">
+                <Table.Summary.Cell index={detailColumns.length} align="right">
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                     <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>Available to invoice</Text>
                     <Text strong>{pendingTotal.toLocaleString()}</Text>
                   </div>
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={9} align="right">
+                <Table.Summary.Cell index={detailColumns.length + 1} align="right">
                   <Text strong style={{ color: COLORS.primary }}>{subtotal.toLocaleString()}</Text>
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={10} align="right">
+                <Table.Summary.Cell index={detailColumns.length + 2} align="right">
                   <Text strong style={{ color: COLORS.success }}>{receivedTotal.toLocaleString()}</Text>
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={11} />
-                {!isReceiptMode && <Table.Summary.Cell index={12} />}
+                <Table.Summary.Cell index={detailColumns.length + 3} />
+                {!isReceiptMode && <Table.Summary.Cell index={detailColumns.length + 4} />}
               </Table.Summary.Row>
             )}
           />

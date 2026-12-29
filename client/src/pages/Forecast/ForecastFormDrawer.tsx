@@ -11,13 +11,13 @@ import { sowsApi } from '@/api/sows';
 import { posApi } from '@/api/pos';
 import {
   Forecast, Entity, Customer, CustomerPlant, Currency, ForecastDistribution,
-  ForecastMilestoneBreakdown, ForecastMilestoneBreakdownItem, ForecastMilestoneStage, SOW,
+  ForecastMilestoneBreakdown, ForecastMilestoneBreakdownItem, ForecastMilestoneStage, ForecastStatus, SOW,
 } from '@/types';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
 import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import SectionLabel from '@/components/Form/SectionLabel';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
-import { COLORS, FONT_SIZE } from '@/constants/theme';
+import { COLORS, FONT_SIZE, FORECAST_STATUS_LABELS } from '@/constants/theme';
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -177,6 +177,10 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
 
   const [form] = Form.useForm();
   const [revenueEntries, setRevenueEntries] = useState<RevenueEntryRow[]>([]);
+  // The status the milestones give it; a cancelled Forecast that is reopened is worked out again on save.
+  const automaticStatus: ForecastStatus = forecast && forecast.status !== 'forecast_cancelled'
+    ? forecast.status
+    : 'forecast_projected';
   const [editingBreakdown, setEditingBreakdown] = useState<BreakdownDraft | null>(null);
   const [savingBreakdownKey, setSavingBreakdownKey] = useState<string | null>(null);
   const [addMilestoneOpen, setAddMilestoneOpen] = useState(false);
@@ -1142,13 +1146,17 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
             <DatePicker format="DD MMM YYYY" style={{ width: '100%' }} />
           </Form.Item>
 
-          <Form.Item name="status" label="Status" style={{ flex: 1 }} initialValue="forecast_projected">
+          <Form.Item
+            name="status"
+            label="Status"
+            style={{ flex: 1 }}
+            initialValue="forecast_projected"
+            tooltip="Set from the milestones: Projected while all are at Forecast or SoW, Signed once all are on a PO or invoice, Partial in between. Only Cancelled is chosen by hand."
+          >
             <Select
               options={[
-                { value: 'forecast_projected',            label: 'Forecast Projected' },
-                { value: 'fc_partial_projected_signed',   label: 'FC Partial Projected / Signed' },
-                { value: 'forecast_signed',               label: 'Forecast Signed' },
-                { value: 'forecast_cancelled',            label: 'Forecast Cancelled' },
+                { value: automaticStatus, label: `${FORECAST_STATUS_LABELS[automaticStatus]} (automatic)` },
+                { value: 'forecast_cancelled', label: FORECAST_STATUS_LABELS.forecast_cancelled },
               ]}
             />
           </Form.Item>

@@ -129,7 +129,7 @@ async function buildForecastWorkbook(ref: ForecastRefData, dataRows: FailedRow[]
     [COL.title]: 'Required. Rows with the same Entity, Customer, Site, Forecast Title and Forecast Date form one forecast — one row per milestone.',
     [COL.description]: 'Required. Same on every row of the forecast.',
     [COL.forecastDate]: "Required. Date of the forecast, e.g. 2026-04-15. Sets the forecast's FY.",
-    [COL.status]: 'Optional. Defaults to "Forecast Projected". Same on every row of the forecast.',
+    [COL.status]: 'Optional. Only "Forecast Cancelled" is taken from here; otherwise the status is set from the milestones (a new forecast starts as "Forecast Projected"). Same on every row of the forecast.',
     [COL.recognitionMonth]: 'Required. Invoice submission (recognition) month; any date in the month, e.g. 2026-06-01.',
     [COL.realizationMonth]: 'Optional. Month the cash is expected. Leave blank to take the recognition date plus the site\'s credit period, as the form does.',
     [COL.amount]: 'Required. Milestone amount (number > 0). The forecast\'s Projection Value is the total of its milestones.',

@@ -177,7 +177,6 @@ export default function DashboardPage() {
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#722ed1' }}>
                   {currency} {fmtWhole(forecast?.totalForecastValue || 0)}
                 </div>
-                <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>{countLabel(counts?.forecasts, 'forecast')}</div>
               </Card>
               <Card className="kpi-card" size="small" {...tileLink('/po')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>

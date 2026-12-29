@@ -75,7 +75,7 @@ async function buildWorkbook(ref: PoRefData, dataRows: FailedRow[] = []): Promis
     [COL.siteCode]: 'Optional. Site issuing the PO; must belong to the customer, and every SoW must be for this site. Same on every row of the PO.',
     [COL.poDate]: 'Required. PO date, e.g. 2026-04-15. Same on every row of the PO.',
     [COL.poValue]: "Required. Approved PO value (number > 0). It is spread over the SOWs' milestones, earliest recognition first. Same on every row of the PO.",
-    [COL.sowId]: 'Required. A SoW of this customer that is not cancelled and not on another PO (see Reference sheet). All SoWs of a PO must share one currency.',
+    [COL.sowId]: 'Required. A SoW of this customer that is linked to a forecast, not cancelled and not on another PO (see Reference sheet). All SoWs of a PO must share one currency.',
   });
 
   writeFailedRows(ws, dataRows);
@@ -185,6 +185,7 @@ export async function parseAndValidate(file: File, ref: PoRefData): Promise<Pars
       if (customer && idOf(sow.customerId) !== customer._id) row.error(COL.sowId, `SoW does not belong to customer "${first.get(COL.customerCode)}"`);
       else if (plant && idOf(sow.plantId) !== plant._id) row.error(COL.sowId, `SoW ${sow.sowId} is for a different site than this PO`);
       else if (sow.status === 'cancelled') row.error(COL.sowId, `SoW ${sow.sowId} is cancelled, so it cannot have a PO`);
+      else if (!sow.forecastId) row.error(COL.sowId, `SoW ${sow.sowId} is not linked to a forecast, so it cannot have a PO`);
       else if (onPO.has(sow._id)) row.error(COL.sowId, `SoW ${sow.sowId} is already on PO ${onPO.get(sow._id)!.poNumber}`);
       else if (takenInFile.has(sow._id)) row.error(COL.sowId, `SoW ${sow.sowId} is already on PO ${takenInFile.get(sow._id)} earlier in this file`);
       else if (seen.has(sow._id)) row.error(COL.sowId, `SoW ${sow.sowId} is listed twice for this PO`);

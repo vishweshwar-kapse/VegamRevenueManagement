@@ -19,6 +19,7 @@ import currencyRateRoutes from './routes/currencyRates';
 import activityLogRoutes from './routes/activityLogs';
 import expenseRoutes from './routes/expenses';
 import { errorHandler, notFound } from './middleware/errorHandler';
+import { syncForecastStatusesAfterWrite } from './services/forecastStatus';
 
 const app = express();
 
@@ -66,10 +67,11 @@ app.use('/api/customer-plants', customerPlantRoutes);
 app.use('/api/entities', entityRoutes);
 app.use('/api/currency-rates', currencyRateRoutes);
 app.use('/api/activity-logs', activityLogRoutes);
-app.use('/api/forecasts', forecastRoutes);
-app.use('/api/sows', sowRoutes);
-app.use('/api/pos', poRoutes);
-app.use('/api/invoices', invoiceRoutes);
+// Forecast statuses follow their milestones, so they are brought up to date after each change.
+app.use('/api/forecasts', syncForecastStatusesAfterWrite, forecastRoutes);
+app.use('/api/sows', syncForecastStatusesAfterWrite, sowRoutes);
+app.use('/api/pos', syncForecastStatusesAfterWrite, poRoutes);
+app.use('/api/invoices', syncForecastStatusesAfterWrite, invoiceRoutes);
 app.use('/api/expenses', expenseRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/reports', reportRoutes);

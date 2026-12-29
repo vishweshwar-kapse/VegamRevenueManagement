@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import Forecast from '../models/Forecast';
+import { syncForecastStatuses } from '../services/forecastStatus';
 
 const connectDB = async (): Promise<void> => {
   const uri = process.env.MONGODB_URI;
@@ -21,6 +22,8 @@ const connectDB = async (): Promise<void> => {
       { status: 'partial_sow_partial_closed' },
       { $set: { status: 'forecast_signed' } },
     );
+    // Statuses follow the Forecast milestones; bring any that are out of step up to date.
+    await syncForecastStatuses().catch((error) => console.error('Forecast status sync failed:', error));
   } catch (error) {
     console.error('❌ MongoDB connection error:', error);
     process.exit(1);

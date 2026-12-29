@@ -162,7 +162,8 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
   }, [po, poValue, linkedSOWIds, selectedSOWs, customerPOsData]);
 
   // SoWs offered for linking: the selected site's (or, with no site, the customer's),
-  // not cancelled, and not already on another live PO. SoWs this PO already links stay listed.
+  // not cancelled, linked to a forecast, and not already on another live PO. SoWs this
+  // PO already links stay listed.
   const selectableSOWs = useMemo(() => {
     const onOtherPO = new Set(
       ((customerPOsData?.data?.data || []) as PO[])
@@ -173,6 +174,8 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
       if (linkedSOWIds.includes(sow._id)) return true;
       if (selectedPlantId && (!sow.plantId || getId(sow.plantId as any) !== selectedPlantId)) return false;
       if (sow.status === 'cancelled') return false;
+      // A PO is only taken against a SoW that has a forecast.
+      if (!sow.forecastId) return false;
       // Once a SoW is linked, only SoWs in its currency can join it.
       if (linkedSOWIds.length && sowCurrencyOf(sow) !== currency) return false;
       return !onOtherPO.has(sow._id);
@@ -648,7 +651,7 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
           style={{ width: '100%', marginBottom: 12 }}
           value={linkedSOWIds}
           onChange={setLinkedSOWIds}
-          notFoundContent={selectedCustomerId ? 'No SoWs without a PO for this site' : undefined}
+          notFoundContent={selectedCustomerId ? 'No SoWs for this site that are linked to a forecast and not on a PO' : undefined}
           options={selectableSOWs.map((s) => ({
             value: s._id,
             searchLabel: `${s.sowId} ${s.title}`.toLowerCase(),

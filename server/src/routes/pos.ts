@@ -55,8 +55,9 @@ function parseAllocations(raw: unknown): ParsedAllocation[] {
 }
 
 /**
- * A cancelled SOW cannot take a PO. SOWs in `alreadyAllocated` are let through so
- * a PO allocated before its SOW was cancelled can still be edited or cancelled.
+ * A PO can only be allocated to a SoW that is not cancelled and is linked to a
+ * forecast. SoWs in `alreadyAllocated` are let through so a PO allocated before
+ * these rules (or before its SoW was cancelled) can still be edited or cancelled.
  */
 async function cancelledSOWError(
   sowIds: mongoose.Types.ObjectId[],
@@ -64,9 +65,16 @@ async function cancelledSOWError(
 ): Promise<string | null> {
   const ids = sowIds.filter((id) => !alreadyAllocated.has(String(id)));
   if (ids.length === 0) return null;
-  const cancelled = await SOW.find({ _id: { $in: ids }, status: 'cancelled' }).select('sowId').lean();
-  if (cancelled.length === 0) return null;
-  return `A PO cannot be allocated to a cancelled SoW (${cancelled.map((s) => s.sowId).join(', ')})`;
+  const sows = await SOW.find({ _id: { $in: ids } }).select('sowId status forecastId').lean();
+  const cancelled = sows.filter((s) => s.status === 'cancelled');
+  if (cancelled.length > 0) {
+    return `A PO cannot be allocated to a cancelled SoW (${cancelled.map((s) => s.sowId).join(', ')})`;
+  }
+  const withoutForecast = sows.filter((s) => !s.forecastId);
+  if (withoutForecast.length > 0) {
+    return `A PO cannot be allocated to a SoW without a forecast (${withoutForecast.map((s) => s.sowId).join(', ')}). Link the SoW to a forecast first.`;
+  }
+  return null;
 }
 
 async function validateMilestoneAllocations(
