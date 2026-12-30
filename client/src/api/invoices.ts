@@ -49,6 +49,8 @@ export interface CreateInvoicePayload {
   taxDescription?: string;
   description?: string;
   notes?: string;
+  /** A past invoice's original number (Bulk Upload of past records, finance admins only). */
+  invoiceNumber?: string;
 }
 
 export interface InvoiceListParams {

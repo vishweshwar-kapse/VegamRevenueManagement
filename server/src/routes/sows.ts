@@ -14,7 +14,7 @@ import { generateForecastId, generateSOWId } from '../utils/idGenerator';
 import { recomputeSignedState } from '../services/poCascade';
 import { recordStatusChange } from '../services/statusActivity';
 import { buildSOWMilestoneStatuses } from '../services/sowMilestoneStatus';
-import { CURRENCIES, alignForecastCurrency, currencyOfSOW, defaultCurrencyFor } from '../services/currencyRules';
+import { CURRENCIES, alignForecastCurrency, currencyOfSOW, defaultCurrencyFor, livePONumbersFor } from '../services/currencyRules';
 import {
   FY_PATTERN,
   fiscalQuarterOf,
@@ -578,6 +578,8 @@ router.put(
     body('milestones.*.forecastMilestoneId').optional().isString(),
     body('forecastId').optional().custom((value) => value === null || mongoose.isValidObjectId(value)),
     body('notes').optional().isString(),
+    body('currency').optional({ values: 'null' }).isIn(CURRENCIES as unknown as string[])
+      .withMessage('Choose a supported currency'),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -656,6 +658,22 @@ router.put(
       if (status !== undefined) sow.status = status;
       if (notes !== undefined) sow.notes = notes;
 
+      // The currency can change only while the SoW is on no PO. Its forecast follows
+      // (refused below if that forecast has other SoWs).
+      let currencyChanged = false;
+      if (req.body.currency && req.body.currency !== await currencyOfSOW(sow)) {
+        const poNumbers = await livePONumbersFor([sow._id as mongoose.Types.ObjectId]);
+        if (poNumbers.length > 0) {
+          res.status(400).json({
+            success: false,
+            message: `The currency cannot be changed: this SoW is on PO ${poNumbers.join(', ')}.`,
+          });
+          return;
+        }
+        sow.currency = req.body.currency;
+        currencyChanged = true;
+      }
+
       const forecastIdToUse = forecastId !== undefined ? forecastId : sow.forecastId;
       let linkedForecast: any;
       if (forecastIdToUse) {
@@ -672,7 +690,7 @@ router.put(
           return;
         }
         // Linking to another forecast: it must hold (or take on) this SoW's currency.
-        if (forecastId !== undefined && String(forecastId) !== String(sow.forecastId || '')) {
+        if (currencyChanged || (forecastId !== undefined && String(forecastId) !== String(sow.forecastId || ''))) {
           const sowCurrency = await currencyOfSOW(sow);
           const currencyError = sowCurrency
             ? await alignForecastCurrency(linkedForecast, sowCurrency, sow._id, req.user?._id as mongoose.Types.ObjectId)
@@ -848,7 +866,7 @@ router.put(
         }
       }
 
-      if (linkedForecast && forecastId !== undefined) {
+      if (linkedForecast && (forecastId !== undefined || currencyChanged)) {
         await linkedForecast.save();
       } else if (linkedForecast && parsedMilestones && mappedIds.length > 0) {
         await linkedForecast.save();

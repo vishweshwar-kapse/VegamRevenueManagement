@@ -20,6 +20,7 @@ import {
 import { useFormSelectors } from '@/hooks/useFormSelectors';
 import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import SectionLabel from '@/components/Form/SectionLabel';
+import CurrencyField from '@/components/Form/CurrencyField';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE, SOW_STATUS_OPTIONS } from '@/constants/theme';
 import { currentSowStatus } from '@/utils/sowStatus';
@@ -58,8 +59,6 @@ interface ForecastWithAvailableMilestones {
   milestoneIds: string[];
   otherSOWCount: number; // SoWs linked to the forecast besides this one
 }
-
-const CURRENCY_OPTIONS = ['USD', 'INR', 'EUR', 'GBP', 'SGD', 'AED'].map((value) => ({ value, label: value }));
 
 const EMPTY_MILESTONE: MilestoneRow = { description: '', amount: null, recognitionMonth: null, realizationDate: null };
 
@@ -250,12 +249,15 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
     realizationRule,
     resetSelectors,
   } = useFormSelectors({ open });
-  // A new SoW may override the site's currency; a saved SoW keeps the one it was created in.
+  // The site's currency is suggested. The user may choose another, on edit only while
+  // the SoW is on no PO.
   const [currencyOverride, setCurrencyOverride] = useState<Currency | undefined>(undefined);
   useEffect(() => { setCurrencyOverride(undefined); }, [open, selectedPlantId]);
-  const currency: Currency = isEdit
+  const savedCurrency: Currency | undefined = isEdit
     ? ((sow?.currency as Currency | undefined) || siteCurrency)
-    : (currencyOverride || siteCurrency);
+    : undefined;
+  const currency: Currency = currencyOverride || savedCurrency || siteCurrency;
+  const currencyLocked = isEdit && (sow?.linkedPOIds?.length ?? 0) > 0;
 
   // Only offer same-customer/site forecasts that have at least one unused milestone.
   const {
@@ -344,7 +346,9 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
   // One currency per forecast: one in another currency can be linked only if no other SoW uses it
   // (it then takes on this SoW's currency).
   const availableForecasts = forecastOptions
-    .filter((option) => option.forecast.currency === currency || option.otherSOWCount === 0)
+    .filter((option) => option.forecast.currency === currency || option.otherSOWCount === 0
+      // The forecast a saved SoW is linked to stays listed; a currency clash is reported instead.
+      || (isEdit && option.forecast._id === getId(sow?.forecastId)))
     .map((option) => option.forecast);
   const hiddenForCurrency = forecastOptions.filter((option) =>
     option.forecast.currency !== currency && option.otherSOWCount > 0).length;
@@ -659,7 +663,8 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
       })),
       forecastId: values.forecastId || null,
       autoCreateForecast: autoCreate,
-      ...(!isEdit ? { currency } : {}),
+      // Sent on create, and on edit only when changed.
+      ...(!isEdit || currency !== savedCurrency ? { currency } : {}),
       notes: values.notes,
     };
 
@@ -1377,45 +1382,30 @@ export default function SOWFormDrawer({ open, sow, onClose, onSuccess }: Props) 
         </div>
 
         {selectedPlantId && (
-          <Alert
-            type="info"
-            showIcon={false}
-            style={{ marginBottom: 16, padding: '6px 12px' }}
-            message={
-              <Space wrap size={6} style={{ fontSize: FONT_SIZE.sm }}>
-                <Text style={{ fontSize: FONT_SIZE.sm }}>Currency for this SoW:</Text>
-                {isEdit ? (
-                  <>
-                    <Tag color="blue">{currency}</Tag>
-                    <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>(set when the SoW was created)</Text>
-                  </>
-                ) : (
-                  <>
-                    <Select
-                      size="small"
-                      value={currency}
-                      style={{ width: 90 }}
-                      options={CURRENCY_OPTIONS}
-                      onChange={(value: Currency) => {
-                        setCurrencyOverride(value === siteCurrency ? undefined : value);
-                        // A linked forecast that cannot take this currency is unlinked.
-                        const option = forecastOptions.find((item) => item.forecast._id === form.getFieldValue('forecastId'));
-                        if (option && option.forecast.currency !== value && option.otherSOWCount > 0) {
-                          form.setFieldValue('forecastId', undefined);
-                          clearForecastMilestones();
-                        }
-                      }}
-                    />
-                    <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>
-                      {currency === siteCurrency
-                        ? (plants.find((p) => p._id === selectedPlantId)?.currency
-                          ? '(from site configuration)'
-                          : '(inherited from customer default)')
-                        : `(overrides the default ${siteCurrency}; the PO and invoices will use ${currency} too)`}
-                    </Text>
-                  </>
-                )}
-              </Space>
+          <CurrencyField
+            currency={currency}
+            editable={!currencyLocked}
+            lockedReason={currencyLocked ? 'This SoW is on a PO, so its currency can no longer be changed.' : undefined}
+            onChange={(value) => {
+              markDirty();
+              setCurrencyOverride(value);
+              const option = forecastOptions.find((item) => item.forecast._id === form.getFieldValue('forecastId'));
+              if (!option || option.forecast.currency === value || option.otherSOWCount === 0) return;
+              if (isEdit) {
+                // A saved link is not dropped silently: saving is refused until it is resolved.
+                message.warning(`Forecast ${option.forecast.forecastId} also has other SoWs in ${option.forecast.currency}, so it cannot change to ${value}. Keep ${option.forecast.currency} or link another forecast.`, 8);
+              } else {
+                // A linked forecast that cannot take this currency is unlinked.
+                form.setFieldValue('forecastId', undefined);
+                clearForecastMilestones();
+              }
+            }}
+            note={
+              isEdit && currency !== savedCurrency
+                ? `Changes from ${savedCurrency}; its forecast changes too. Amounts are not converted.`
+                : currency === siteCurrency
+                  ? (plants.find((p) => p._id === selectedPlantId)?.currency ? 'Site default' : 'Customer default')
+                  : `Default is ${siteCurrency}. The PO and invoices will use ${currency} too.`
             }
           />
         )}

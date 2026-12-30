@@ -39,3 +39,6 @@ coverage/
 
 # Uploads (local dev only)
 server/uploads/
+
+# Customer invoice templates (real invoices, kept local only)
+invoice-templates/

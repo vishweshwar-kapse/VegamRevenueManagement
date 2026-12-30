@@ -3,7 +3,7 @@ import {
   Forecast, ForecastStatus, ForecastDistribution, ApiResponse, DashboardSummary, DashboardCashflow,
   AlertTracking, AlertTrackingStatus,
   ForecastMilestoneBreakdown,
-  ForecastMilestoneStatus,
+  ForecastMilestoneStatus, Currency,
 } from '@/types';
 
 export interface ForecastRevenueEntryInput {
@@ -28,6 +28,8 @@ export interface CreateForecastPayload {
   signedValue?: number;
   linkedSOWId?: string;
   linkedSOWMilestoneDescription?: string;
+  /** Overrides the site / customer default; on edit, only while no SoW is on a PO. */
+  currency?: Currency;
 }
 
 export interface ForecastListParams {

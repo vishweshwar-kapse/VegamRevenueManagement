@@ -14,7 +14,7 @@ import { buildForecastFyView, forecastFyFilter, belongsToFy } from '../services/
 import { buildForecastMilestoneBreakdown, buildMilestoneStatusSummaries } from '../services/forecastMilestoneBreakdown';
 import { recordStatusChange } from '../services/statusActivity';
 import { syncForecastStatuses } from '../services/forecastStatus';
-import { alignForecastCurrency, currencyOfSOW } from '../services/currencyRules';
+import { CURRENCIES, alignForecastCurrency, currencyOfSOW, livePONumbersFor } from '../services/currencyRules';
 import {
   formatMilestoneId,
   generateMilestoneSeries,
@@ -388,6 +388,8 @@ router.post(
     body('notes').optional().isString(),
     body('linkedSOWId').optional().custom((value) => mongoose.isValidObjectId(value)),
     body('linkedSOWMilestoneDescription').optional().isString(),
+    body('currency').optional({ values: 'null' }).isIn(CURRENCIES as unknown as string[])
+      .withMessage('Choose a supported currency'),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -417,13 +419,13 @@ router.post(
         }
       }
 
-      // Derive currency: site override → customer default
+      // Currency: the one chosen in the form, else site override → customer default
       const plant = await CustomerPlant.findById(plantId).lean();
       if (!plant) {
         res.status(404).json({ success: false, message: 'Site not found' });
         return;
       }
-      let currency = plant.currency;
+      let currency = req.body.currency || plant.currency;
       if (!currency) {
         const customer = await Customer.findById(customerId).lean();
         currency = customer?.defaultCurrency;
@@ -540,6 +542,8 @@ router.put(
     body('notes').optional().isString(),
     body('milestoneOrigin').optional().isIn(['F', 'S']).withMessage('Milestone origin must be F or S'),
     body('fromUnassignedBalance').optional().isBoolean(),
+    body('currency').optional({ values: 'null' }).isIn(CURRENCIES as unknown as string[])
+      .withMessage('Choose a supported currency'),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -593,6 +597,33 @@ router.put(
       // the milestones (worked out after saving), which also reopens a cancelled Forecast.
       if (status === 'forecast_cancelled') forecast.status = status;
       else if (status !== undefined && previousStatus === 'forecast_cancelled') forecast.status = 'forecast_projected';
+
+      // The currency can change only while none of the forecast's SoWs is on a PO.
+      // Its SoWs take the new currency with it (amounts are not converted).
+      let currencyChangedTo: string | undefined;
+      const newCurrency = req.body.currency;
+      if (newCurrency && newCurrency !== forecast.currency) {
+        const linkedSOWIds = (await SOW.find({ forecastId: forecast._id, isActive: true }).select('_id').lean())
+          .map((linked) => linked._id);
+        const poNumbers = await livePONumbersFor(linkedSOWIds);
+        if (poNumbers.length > 0) {
+          res.status(400).json({
+            success: false,
+            message: `The currency cannot be changed: this forecast's SoWs are on PO ${poNumbers.join(', ')}.`,
+          });
+          return;
+        }
+        forecast.history.push({
+          action: 'currency_changed',
+          changedBy: req.user?._id as mongoose.Types.ObjectId,
+          changedAt: new Date(),
+          previousValue: forecast.totalValue,
+          newValue: forecast.totalValue,
+          remarks: `Currency changed from ${forecast.currency} to ${newCurrency} (amounts not converted)`,
+        });
+        forecast.currency = newCurrency;
+        currencyChangedTo = newCurrency;
+      }
 
       if (revenueEntries !== undefined) {
         if (revenueEntries.some((entry: { amount: number }) => Number(entry.amount) <= 0)) {
@@ -868,6 +899,9 @@ router.put(
       });
 
       await forecast.save();
+      if (currencyChangedTo) {
+        await SOW.updateMany({ forecastId: forecast._id, isActive: true }, { $set: { currency: currencyChangedTo } });
+      }
       if (forecast.status !== 'forecast_cancelled') {
         const synced = await syncForecastStatuses({ forecastIds: [String(forecast._id)], record: false });
         const followed = synced.get(String(forecast._id));

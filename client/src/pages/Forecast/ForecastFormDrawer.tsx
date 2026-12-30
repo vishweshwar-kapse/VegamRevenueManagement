@@ -17,6 +17,7 @@ import { useFormSelectors } from '@/hooks/useFormSelectors';
 import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import SectionLabel from '@/components/Form/SectionLabel';
+import CurrencyField from '@/components/Form/CurrencyField';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE, FORECAST_STATUS_LABELS, FORECAST_STATUS_FULL_FORMS } from '@/constants/theme';
 import { AMOUNT_FORMAT } from '@/utils/format';
@@ -231,10 +232,22 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
     customers, plants,
     selectedCustomerId, setSelectedCustomerId,
     selectedPlantId, setSelectedPlantId,
-    currency, setCurrency,
+    setCurrency,
     realizationRule,
     resetSelectors,
   } = useFormSelectors({ open });
+
+  // The site's currency, else the customer's default, is suggested. The user may choose
+  // another, on edit only while none of the forecast's SoWs is on a PO.
+  const sitePlantCurrency = plants.find((p) => p._id === selectedPlantId)?.currency;
+  const defaultCurrency: Currency = (sitePlantCurrency
+    || customers.find((c) => c._id === selectedCustomerId)?.defaultCurrency
+    || 'USD') as Currency;
+  const [currencyOverride, setCurrencyOverride] = useState<Currency | undefined>(undefined);
+  useEffect(() => { setCurrencyOverride(undefined); }, [open, selectedPlantId]);
+  const savedCurrency = isEdit ? forecast?.currency : undefined;
+  const currency: Currency = currencyOverride || savedCurrency || defaultCurrency;
+  const currencyLocked = isEdit && (forecast?.linkedPOIds?.length ?? 0) > 0;
 
   // Pre-select default entity in create mode
   useEffect(() => {
@@ -339,6 +352,8 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
       status: values.status || 'forecast_projected',
       notes: values.notes,
       projection: projectionNum,
+      // Sent on create, and on edit only when changed.
+      ...(!isEdit || currency !== forecast?.currency ? { currency } : {}),
     };
     if (hasRevenueEntries) {
       payload.revenueEntries = revenueEntries.map((entry) => ({
@@ -1127,19 +1142,17 @@ export default function ForecastFormDrawer({ open, forecast, onClose, onSuccess 
         </div>
 
         {selectedPlantId && (
-          <Alert
-            type="info"
-            showIcon={false}
-            style={{ marginBottom: 16, padding: '6px 12px' }}
-            message={
-              <Text style={{ fontSize: FONT_SIZE.sm }}>
-                Currency for this forecast: <Tag color="blue">{currency}</Tag>
-                <Text type="secondary" style={{ marginLeft: 4 }}>
-                  {plants.find((p) => p._id === selectedPlantId)?.currency
-                    ? '(from site configuration)'
-                    : '(inherited from customer default)'}
-                </Text>
-              </Text>
+          <CurrencyField
+            currency={currency}
+            editable={!currencyLocked}
+            onChange={(value) => { markDirty(); setCurrencyOverride(value); }}
+            lockedReason={currencyLocked ? 'A SoW of this forecast is on a PO, so its currency can no longer be changed.' : undefined}
+            note={
+              isEdit && currency !== forecast?.currency
+                ? `Changes from ${forecast?.currency}${forecast?.linkedSOWIds?.length ? '; its SoWs change too' : ''}. Amounts are not converted.`
+                : currency === defaultCurrency
+                  ? (sitePlantCurrency ? 'Site default' : 'Customer default')
+                  : `Default is ${defaultCurrency}`
             }
           />
         )}

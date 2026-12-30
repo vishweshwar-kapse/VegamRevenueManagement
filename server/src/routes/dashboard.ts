@@ -13,6 +13,7 @@ import { overdueState, receiptsOf } from '../services/receipts';
 import { currentSOWStatus } from '../services/forecastMilestoneBreakdown';
 import StatusActivity from '../models/StatusActivity';
 import AlertTracking, { AlertTrackingStatus } from '../models/AlertTracking';
+import { findCurrencyMismatches } from '../services/currencyRules';
 
 const router = Router();
 router.use(protect);
@@ -465,6 +466,22 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
         count: stillCancelled.length,
         link: kind.link,
         action: kind.action,
+      });
+    }
+
+    // A forecast, its SoWs, their POs and the POs' invoices must all share one currency.
+    const currencyMismatches = await findCurrencyMismatches(siteFilter);
+    if (currencyMismatches.length > 0) {
+      const shown = currencyMismatches.slice(0, 3).map((m) => m.label).join('; ')
+        + (currencyMismatches.length > 3 ? `; and ${currencyMismatches.length - 3} more` : '');
+      alerts.push({
+        key: `currency-mismatch${keyScope}`,
+        items: currencyMismatches.map((m) => m.label),
+        severity: 'critical',
+        message: `${currencyMismatches.length} currency mismatch${currencyMismatches.length === 1 ? '' : 'es'}: ${shown}`,
+        count: currencyMismatches.length,
+        owner: 'Finance Admin',
+        action: 'A forecast, its SoWs, their POs and invoices must share one currency. Change the currency on the forecast or SoW (only possible before a PO is linked), or link the record to one in the same currency',
       });
     }
 

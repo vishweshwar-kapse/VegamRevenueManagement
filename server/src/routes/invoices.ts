@@ -284,6 +284,10 @@ router.post(
     body('taxDescription').optional().isString(),
     body('description').optional().isString(),
     body('notes').optional().isString(),
+    // A past invoice keeps its original number (Bulk Upload of past records, finance admins only).
+    body('invoiceNumber').optional({ values: 'falsy' }).isString().trim()
+      .matches(/^[A-Za-z0-9][A-Za-z0-9/_.-]{0,49}$/)
+      .withMessage('Invoice number: up to 50 letters, digits, / _ . or -'),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -294,12 +298,24 @@ router.post(
       }
 
       const { customerId, plantId, invoiceDate, payByDate, lineItems, taxAmount, taxDescription, description, notes } = req.body;
+      const suppliedNumber: string | undefined = req.body.invoiceNumber || undefined;
+      if (suppliedNumber) {
+        if (req.user?.role !== 'finance_admin') {
+          res.status(403).json({ success: false, message: 'Only a finance admin can give an invoice its own number' });
+          return;
+        }
+        const escaped = suppliedNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (await Invoice.exists({ invoiceNumber: new RegExp(`^${escaped}$`, 'i') })) {
+          res.status(409).json({ success: false, message: `Invoice number ${suppliedNumber} is already used` });
+          return;
+        }
+      }
 
       // Validate the POs and build enriched line items (see invoiceService).
       const built = await buildInvoiceLineItems(customerId, lineItems as RawLineItem[]);
       const { lineItems: builtLineItems, poIds: builtPoIds, invoiceValue, currency, defaultPlantId } = built;
 
-      const invoiceNumber = await generateInvoiceNumber();
+      const invoiceNumber = suppliedNumber || await generateInvoiceNumber();
       const invoice = await Invoice.create({
         invoiceNumber,
         customerId,
@@ -396,6 +412,17 @@ router.put(
 
       if (lineItems !== undefined) {
         const built = await buildInvoiceLineItems(invoice.customerId, lineItems as RawLineItem[], invoice._id);
+        // The invoice takes its PO's currency. Once issued it cannot move to a PO in another one.
+        if (built.currency !== invoice.currency) {
+          if (invoice.status !== 'draft') {
+            res.status(400).json({
+              success: false,
+              message: `This invoice is in ${invoice.currency}; it cannot be moved to a PO in ${built.currency}.`,
+            });
+            return;
+          }
+          invoice.currency = built.currency;
+        }
         invoice.lineItems = built.lineItems;
         invoice.poIds = built.poIds;
         invoice.invoiceValue = built.invoiceValue;

@@ -10,7 +10,7 @@ import dayjs, { Dayjs } from 'dayjs';
 import { posApi, CreatePOPayload, UpdatePOPayload } from '@/api/pos';
 import { sowsApi } from '@/api/sows';
 import { forecastsApi } from '@/api/forecasts';
-import { PO, POStatus, SOW, Customer } from '@/types';
+import { PO, POStatus, SOW, Customer, Currency } from '@/types';
 import type { ForecastMilestoneBreakdownItem } from '@/types';
 import { useAuthStore } from '@/store/authStore';
 import { useFormSelectors } from '@/hooks/useFormSelectors';
@@ -18,6 +18,7 @@ import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { realizationAfterRecognitionChange, disableBeforeRecognition } from '@/utils/creditPeriod';
 import { allocatePOValue, AllocationRow } from '@/utils/poAllocation';
 import SectionLabel from '@/components/Form/SectionLabel';
+import CurrencyField from '@/components/Form/CurrencyField';
 import StatusActivityHistory from '@/components/Activity/StatusActivityHistory';
 import { COLORS, FONT_SIZE, PO_STATUS_OPTIONS, PO_STATUS_DESCRIPTIONS } from '@/constants/theme';
 import { AMOUNT_FORMAT } from '@/utils/format';
@@ -573,32 +574,34 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
         </div>
 
         {selectedCustomerId && (
-          <Alert
-            type="info"
-            showIcon={false}
-            style={{ marginBottom: 16, padding: '6px 12px' }}
-            message={
-              <Text style={{ fontSize: FONT_SIZE.sm }}>
-                Currency for this PO: <Tag color="blue">{currency}</Tag>
-                <Text type="secondary" style={{ marginLeft: 4 }}>
-                  {selectedSOWs.length
-                    ? '(from the linked SoWs; invoices will use it too)'
-                    : '(set by the SoWs you link)'}
-                </Text>
-              </Text>
-            }
+          <CurrencyField
+            currency={currency as Currency}
+            editable={false}
+            lockedReason="A PO takes the currency of its SoWs. Change it on the SoW or Forecast, before a PO is linked."
+            note={selectedSOWs.length ? 'From the linked SoWs; invoices use it too' : 'Set by the SoWs you link'}
           />
         )}
 
         {/* ── PO Details ──────────────────────────────────────────────── */}
         <SectionLabel>PO Details</SectionLabel>
 
-        <Form.Item name="poNumber" label="Customer PO Number" rules={[{ required: true, message: 'PO number is required' }]}>
-          <Input placeholder="e.g. 4500012345" maxLength={100} />
-        </Form.Item>
+        {/* PO number, date and value side by side at compact widths (stacked on phones). */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', columnGap: 12 }}>
+          <Form.Item
+            name="poNumber"
+            label="Customer PO Number"
+            rules={[{ required: true, message: 'PO number is required' }]}
+            style={{ width: isMobile ? '100%' : 220 }}
+          >
+            <Input placeholder="e.g. 4500012345" maxLength={100} />
+          </Form.Item>
 
-        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12 }}>
-          <Form.Item name="poDate" label="PO Date" rules={[{ required: true, message: 'PO date is required' }]}>
+          <Form.Item
+            name="poDate"
+            label="PO Date"
+            rules={[{ required: true, message: 'PO date is required' }]}
+            style={{ width: isMobile ? '100%' : 150 }}
+          >
             <DatePicker style={{ width: '100%' }} format="DD MMM YYYY" />
           </Form.Item>
 
@@ -606,7 +609,8 @@ export default function POFormDrawer({ open, po, onClose, onSuccess }: Props) {
             name="poValue"
             label="Approved PO Value"
             rules={[{ required: true, message: 'Enter the approved amount' }]}
-            extra="Amount approved by the customer on this PO"
+            tooltip="Amount approved by the customer on this PO"
+            style={{ width: isMobile ? '100%' : 220 }}
           >
             <InputNumber
               min={0}

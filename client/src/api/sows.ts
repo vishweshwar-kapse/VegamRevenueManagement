@@ -22,7 +22,7 @@ export interface CreateSOWPayload {
   milestones: SOWMilestonePayload[];
   forecastId?: string | null;
   autoCreateForecast?: boolean;
-  /** Overrides the site / customer default currency (create only). */
+  /** Overrides the site / customer default currency; on edit, only while the SoW is on no PO. */
   currency?: Currency;
   notes?: string;
 }
