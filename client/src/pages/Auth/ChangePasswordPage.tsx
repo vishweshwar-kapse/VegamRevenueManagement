@@ -61,10 +61,11 @@ export default function ChangePasswordPage() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        padding: 16,
         background: 'linear-gradient(135deg, #001529 0%, #1a56db 100%)',
       }}
     >
-      <Card style={{ width: 440, borderRadius: 12, boxShadow: '0 20px 60px rgba(0,0,0,0.3)' }} bodyStyle={{ padding: 40 }}>
+      <Card style={{ width: '100%', maxWidth: 440, borderRadius: 12, boxShadow: '0 20px 60px rgba(0,0,0,0.3)' }} styles={{ body: { padding: 'clamp(20px, 6vw, 40px)' } }}>
         <Space direction="vertical" size="small" style={{ width: '100%', marginBottom: 24 }}>
           <Title level={3} style={{ margin: 0, textAlign: 'center' }}>
             Set a new password

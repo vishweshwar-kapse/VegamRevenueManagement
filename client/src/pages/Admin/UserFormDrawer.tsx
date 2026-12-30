@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { Drawer, Form, Input, Select, Button, Typography, message } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { usersApi, CreateUserPayload, UpdateUserPayload } from '@/api/users';
 import { User, UserRole, USER_ROLE_LABELS } from '@/types';
+import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
@@ -23,6 +25,8 @@ const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
 type FormValues = CreateUserPayload & { isActive?: boolean };
 
 export default function UserFormDrawer({ open, user, onClose }: Props) {
+  const drawerWidth = useFormDrawerWidth();
+  const { markDirty, confirmClose } = useUnsavedChanges(open, user?._id);
   const [form] = Form.useForm<FormValues>();
   const qc = useQueryClient();
   const isEdit = !!user;
@@ -41,7 +45,7 @@ export default function UserFormDrawer({ open, user, onClose }: Props) {
   const createMutation = useMutation({
     mutationFn: (v: CreateUserPayload) => usersApi.create(v),
     onSuccess: () => {
-      message.success('User created successfully');
+      message.success('User created');
       qc.invalidateQueries({ queryKey: ['users'] });
       onClose();
     },
@@ -75,22 +79,22 @@ export default function UserFormDrawer({ open, user, onClose }: Props) {
 
   return (
     <Drawer
-      title={isEdit ? `Edit: ${user?.name}` : 'New User'}
+      title={isEdit ? `Edit User: ${user?.name}` : 'New User'}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose)}
       maskClosable={false}
-      width={440}
+      width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={() => confirmClose(onClose)}>Cancel</Button>
           <Button type="primary" loading={isPending} onClick={() => form.submit()}>
             {isEdit ? 'Save Changes' : 'Create User'}
           </Button>
         </div>
       }
     >
-      <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark="optional">
+      <Form form={form} layout="vertical" onFinish={handleFinish} onValuesChange={markDirty} requiredMark="optional">
         <Form.Item name="name" label="Full Name" rules={[{ required: true, message: 'Name is required' }]}>
           <Input placeholder="e.g. Priya Sharma" maxLength={80} />
         </Form.Item>
@@ -120,8 +124,13 @@ export default function UserFormDrawer({ open, user, onClose }: Props) {
           </Form.Item>
         )}
 
-        <Form.Item name="role" label="Role" rules={[{ required: true }]}>
-          <Select options={ROLE_OPTIONS} />
+        <Form.Item name="role" label="Role" rules={[{ required: true, message: 'Select a role' }]}>
+          <Select
+            options={user?.role === 'am_pm'
+              // A legacy AM / PM user keeps that role until it is changed; it cannot be given to others.
+              ? [...ROLE_OPTIONS, { value: 'am_pm' as UserRole, label: USER_ROLE_LABELS.am_pm }]
+              : ROLE_OPTIONS}
+          />
         </Form.Item>
 
         {isEdit && (

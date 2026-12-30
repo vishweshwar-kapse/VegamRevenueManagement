@@ -3,11 +3,8 @@ import mongoose, { Document, Schema } from 'mongoose';
 export type SOWStatus =
   | 'draft'
   | 'submitted'
-  | 'linked'
-  | 'partially_accepted'  // some PO value signed, but less than the SOW total
-  | 'accepted'            // PO value signed covers the full SOW total
-  | 'closed'
-  | 'archived';
+  | 'signed'      // set manually, or automatically once a PO covers the SOW
+  | 'cancelled';
 
 export interface ISOWDocument {
   originalName: string;
@@ -33,9 +30,16 @@ export interface ISOWVersion {
 }
 
 export interface ISOWMilestone {
+  _id?: mongoose.Types.ObjectId;
+  milestoneNo?: string;
+  forecastMilestoneId?: string;
   description: string;
   amount: number;
-  deliveryDate: Date;
+  recognitionDate?: Date;
+  realizationDate?: Date;
+  fy?: string;
+  quarter?: 'q1' | 'q2' | 'q3' | 'q4';
+  deliveryDate?: Date;
 }
 
 export interface ISOW extends Document {
@@ -48,12 +52,15 @@ export interface ISOW extends Document {
   description?: string;
   scope?: string;
   deliverables?: string;
+  sowDate?: Date;
   startDate?: Date;
   endDate?: Date;
   totalValue?: number;
   signedValue: number;     // Sum of PO allocations to this SOW (PO-confirmed amount)
   currency?: string;
   milestones: ISOWMilestone[];
+  milestoneSeries?: string;
+  nextMilestoneSequence?: number;
   currentVersion: number;
   status: SOWStatus;
   ownerId: mongoose.Types.ObjectId;
@@ -61,7 +68,7 @@ export interface ISOW extends Document {
   versions: ISOWVersion[];
   linkedPOIds: mongoose.Types.ObjectId[];
   notes?: string;
-  submittedAt?: Date;
+
   closedAt?: Date;
   isActive: boolean;
   createdAt: Date;
@@ -70,9 +77,15 @@ export interface ISOW extends Document {
 
 const SOWMilestoneSchema = new Schema<ISOWMilestone>(
   {
+    milestoneNo: { type: String, trim: true },
+    forecastMilestoneId: { type: String, trim: true },
     description: { type: String, required: true },
     amount: { type: Number, required: true, min: 0 },
-    deliveryDate: { type: Date, required: true },
+    recognitionDate: { type: Date },
+    realizationDate: { type: Date },
+    fy: { type: String },
+    quarter: { type: String, enum: ['q1', 'q2', 'q3', 'q4'] },
+    deliveryDate: { type: Date },
   },
   { _id: true }
 );
@@ -133,12 +146,13 @@ const SOWSchema = new Schema<ISOW>(
     },
     title: {
       type: String,
-      required: [true, 'SOW title is required'],
+      required: [true, 'SoW title is required'],
       trim: true,
     },
     description: { type: String },
     scope: { type: String },
     deliverables: { type: String },
+    sowDate: { type: Date },
     startDate: { type: Date },
     endDate: { type: Date },
     totalValue: { type: Number, min: 0 },
@@ -148,9 +162,17 @@ const SOWSchema = new Schema<ISOW>(
       enum: ['USD', 'INR', 'EUR', 'GBP', 'SGD', 'AED'],
     },
     currentVersion: { type: Number, default: 1 },
+    milestoneSeries: { type: String },
+    nextMilestoneSequence: { type: Number, default: 1, min: 1 },
     status: {
       type: String,
-      enum: ['draft', 'submitted', 'linked', 'partially_accepted', 'accepted', 'closed', 'archived'],
+      // The last five are old statuses still stored on SOWs that have not been converted
+      // (scripts/migrate-sow-status.ts). They must stay valid or those SOWs cannot be
+      // saved at all; the API does not accept them as new values.
+      enum: [
+        'draft', 'submitted', 'signed', 'cancelled',
+        'linked', 'partially_accepted', 'accepted', 'closed', 'archived',
+      ],
       default: 'draft',
     },
     ownerId: {
@@ -163,7 +185,7 @@ const SOWSchema = new Schema<ISOW>(
     versions: [SOWVersionSchema],
     linkedPOIds: [{ type: Schema.Types.ObjectId, ref: 'PO' }],
     notes: { type: String },
-    submittedAt: { type: Date },
+
     closedAt: { type: Date },
     isActive: { type: Boolean, default: true },
   },

@@ -311,7 +311,7 @@ function CostStructureSection({ customer }: { customer: Customer }) {
                 <Col flex="1">
                   <Form.Item
                     name={[name, 'roleType']}
-                    noStyle
+                    style={{ marginBottom: 0 }}
                     rules={[{ required: true, message: 'Role type required' }]}
                   >
                     <Input
@@ -327,7 +327,7 @@ function CostStructureSection({ customer }: { customer: Customer }) {
                 <Col style={{ width: 160 }}>
                   <Form.Item
                     name={[name, 'ratePerHour']}
-                    noStyle
+                    style={{ marginBottom: 0 }}
                     rules={[
                       { required: true, message: 'Rate required' },
                       { type: 'number', min: 0, message: 'Must be ≥ 0' },
@@ -343,7 +343,7 @@ function CostStructureSection({ customer }: { customer: Customer }) {
                   </Form.Item>
                 </Col>
                 <Col style={{ width: 32 }}>
-                  <Tooltip title="Remove">
+                  <Tooltip title="Delete role">
                     <Button
                       size="small"
                       danger

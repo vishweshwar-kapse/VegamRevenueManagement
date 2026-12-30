@@ -33,6 +33,10 @@ export interface IPOAmendment {
 export interface IPOAllocation {
   sowId: mongoose.Types.ObjectId;
   amount: number;
+  milestoneAllocations?: {
+    sowMilestoneId: mongoose.Types.ObjectId;
+    amount: number;
+  }[];
 }
 
 export interface IPO extends Document {
@@ -79,6 +83,10 @@ const POAllocationSchema = new Schema<IPOAllocation>(
   {
     sowId: { type: Schema.Types.ObjectId, ref: 'SOW', required: true },
     amount: { type: Number, required: true, min: 0 },
+    milestoneAllocations: [{
+      sowMilestoneId: { type: Schema.Types.ObjectId, required: true },
+      amount: { type: Number, required: true, min: 0 },
+    }],
   },
   { _id: false }
 );

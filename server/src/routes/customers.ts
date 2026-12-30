@@ -81,6 +81,11 @@ router.post(
     body('defaultCreditPeriodDays')
       .isInt({ min: 0 })
       .withMessage('Credit period must be a non-negative integer'),
+    body('realizationRule').optional({ values: 'null' }).isObject(),
+    body('realizationRule.monthsAfter').if(body('realizationRule').exists({ values: 'null' }))
+      .isInt({ min: 0, max: 24 }).withMessage('Months after recognition must be 0–24'),
+    body('realizationRule.dayOfMonth').if(body('realizationRule').exists({ values: 'null' }))
+      .isInt({ min: 1, max: 31 }).withMessage('Day of month must be 1–31'),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -124,6 +129,11 @@ router.put(
       .optional()
       .isInt({ min: 0 })
       .withMessage('Credit period must be a non-negative integer'),
+    body('realizationRule').optional({ values: 'null' }).isObject(),
+    body('realizationRule.monthsAfter').if(body('realizationRule').exists({ values: 'null' }))
+      .isInt({ min: 0, max: 24 }).withMessage('Months after recognition must be 0–24'),
+    body('realizationRule.dayOfMonth').if(body('realizationRule').exists({ values: 'null' }))
+      .isInt({ min: 1, max: 31 }).withMessage('Day of month must be 1–31'),
   ],
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {

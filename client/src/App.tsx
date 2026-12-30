@@ -16,9 +16,11 @@ const POPage = lazy(() => import('@/pages/PO/POPage'));
 const InvoicePage = lazy(() => import('@/pages/Invoice/InvoicePage'));
 const PaymentPage = lazy(() => import('@/pages/Payment/PaymentPage'));
 const CashflowPage = lazy(() => import('@/pages/Cashflow/CashflowPage'));
+const ExpenditurePage = lazy(() => import('@/pages/Expenditure/ExpenditurePage'));
 const RepositoryPage = lazy(() => import('@/pages/Repository/RepositoryPage'));
 const BulkUploadPage = lazy(() => import('@/pages/BulkUpload/BulkUploadPage'));
 const ReportsPage = lazy(() => import('@/pages/Reports/ReportsPage'));
+const ActivityLogPage = lazy(() => import('@/pages/ActivityLog/ActivityLogPage'));
 const AdminPage = lazy(() => import('@/pages/Admin/AdminPage'));
 const ProfilePage = lazy(() => import('@/pages/Profile/ProfilePage'));
 
@@ -134,6 +136,14 @@ export default function App() {
             }
           />
           <Route
+            path="expenditure"
+            element={
+              <Suspense fallback={<PageLoader />}>
+                <ExpenditurePage />
+              </Suspense>
+            }
+          />
+          <Route
             path="cashflow"
             element={
               <Suspense fallback={<PageLoader />}>
@@ -162,6 +172,14 @@ export default function App() {
             element={
               <Suspense fallback={<PageLoader />}>
                 <ReportsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="activity-log"
+            element={
+              <Suspense fallback={<PageLoader />}>
+                <ActivityLogPage />
               </Suspense>
             }
           />

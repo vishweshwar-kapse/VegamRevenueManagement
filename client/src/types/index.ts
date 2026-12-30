@@ -136,6 +136,8 @@ export interface Customer {
   pan?: string;
   defaultCurrency: Currency;
   defaultCreditPeriodDays: number;
+  /** Fixed realization rule in place of the credit period (e.g. 5th of the 3rd month). */
+  realizationRule?: { monthsAfter: number; dayOfMonth: number } | null;
   hqCountry?: string;
   hqCity?: string;
   corporateContacts: ContactPerson[];
@@ -180,8 +182,8 @@ export interface CustomerPlant {
 
 export type ForecastStatus =
   | 'forecast_projected'
-  | 'partial_sow_partial_projected'
-  | 'partial_sow_partial_closed'
+  | 'fc_partial_projected_signed'
+  | 'forecast_signed'
   | 'forecast_cancelled';
 
 export interface ForecastDistribution {
@@ -193,13 +195,85 @@ export interface ForecastDistribution {
   total: number;
 }
 
+export interface ForecastRevenueEntry {
+  milestoneId?: string;
+  recognitionDate: string;
+  realizationDate: string;
+  fy: string;
+  quarter: FiscalQuarterKey;
+  amount: number;
+}
+
+export type ForecastMilestoneStage = 'forecast_only' | 'sow_only' | 'po_only' | 'invoiced';
+
+export interface MilestoneStatusLine {
+  count: number;
+  amount: number;
+}
+
+/** Where a Forecast's value sits today. Each amount is counted at one stage only; empty stages are absent. */
+export interface ForecastMilestoneStatus {
+  forecast?: MilestoneStatusLine;   // milestones not on a SoW, or on a Draft SoW
+  sow?: MilestoneStatusLine;        // SoWs past Draft, the part without a PO
+  po?: MilestoneStatusLine;         // SoWs with a PO, the part not yet invoiced
+  invoiced?: MilestoneStatusLine;   // SoWs invoiced, the part not yet received
+  received?: MilestoneStatusLine;   // SoWs with cash received, the amount received
+}
+
+/** Where a SoW's own milestones sit today. Each amount is counted at one stage only; empty stages are absent. */
+export interface SOWMilestoneStatus {
+  draft?: MilestoneStatusLine;      // SoW in Draft, the part without a PO
+  sow?: MilestoneStatusLine;        // SoW submitted or signed, the part without a PO
+  cancelled?: MilestoneStatusLine;  // SoW cancelled, the part without a PO
+  po?: MilestoneStatusLine;         // PO received, the part not yet invoiced
+  invoiced?: MilestoneStatusLine;   // invoiced, the part not yet received
+  received?: MilestoneStatusLine;   // cash received
+}
+
+export interface ForecastMilestoneBreakdownItem {
+  key: string;
+  stage: ForecastMilestoneStage;
+  forecastMilestoneId: string;
+  sowId?: string;
+  sowNumber?: string;
+  sowMilestoneId?: string;
+  sowMilestoneNo?: string;
+  poId?: string;
+  poNumber?: string;
+  invoiceId?: string;
+  invoiceNumber?: string;
+  description: string;
+  recognitionDate?: string;
+  realizationDate?: string;
+  amount: number;
+  receivedAmount?: number;
+  receivedDate?: string;   // latest receipt's date (invoice stage)
+  sowStatus?: string;      // the SoW's current status (e.g. cancelled)
+  receipts?: InvoiceReceipt[]; // each amount received, with its date (invoice stage)
+}
+
+export interface UnallocatedMilestoneValue {
+  key: string;
+  reference: string;
+  amount: number;
+  reason: string;
+}
+
+export interface ForecastMilestoneBreakdown {
+  items: ForecastMilestoneBreakdownItem[];
+  unallocated: UnallocatedMilestoneValue[];
+  currency: Currency;
+}
+
 export interface Forecast {
   _id: string;
   forecastId: string;
   entityId?: string | Entity;
   customerId: string | Customer;
   plantId: string | CustomerPlant;
+  title?: string;   // Absent on forecasts created before titles existed
   description: string;
+  forecastDate?: string;   // Absent on older forecasts
   fy: string;
   totalValue: number;
   projection?: number;
@@ -207,6 +281,9 @@ export interface Forecast {
   status: ForecastStatus;
   ownerId: string | User;
   distributions: ForecastDistribution[];
+  revenueEntries?: ForecastRevenueEntry[];
+  milestoneSeries?: string;
+  nextMilestoneSequence?: number;
   signedValue: number;
   projectedValue: number;
   linkedSOWIds: string[];
@@ -215,6 +292,27 @@ export interface Forecast {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+  /** Figures for the FY requested in the list call, incl. carry-over (absent when no FY filter) */
+  fyView?: ForecastFyView;
+}
+
+export type FiscalQuarterKey = 'q1' | 'q2' | 'q3' | 'q4';
+
+/**
+ * A forecast's figures within one FY. Unsigned amounts from ended FYs carry over
+ * into the current quarter of the current FY (computed server-side, not stored).
+ */
+export interface ForecastFyView {
+  fy: string;
+  planned: number;          // originally planned in this FY
+  signed: number;
+  projected: number;        // still expected in this FY (incl. carried-in amounts)
+  carriedIn: number;
+  carriedInFrom: string[];
+  carriedInQuarter?: FiscalQuarterKey;
+  carriedOut: number;       // unsigned amounts of this ended FY moved forward
+  carriedOutTo?: string;
+  quarters: Record<FiscalQuarterKey, { planned: number; signed: number; projected: number }>;
 }
 
 export interface ForecastSummary {
@@ -230,14 +328,42 @@ export interface ForecastSummary {
   activeCustomers: number;
 }
 
+/** Cashflow outlook by month: actual receipts (past) or expected amounts (next). */
+export interface DashboardCashflow {
+  direction: 'past' | 'next';
+  months: { key: string; amount: number }[];  // key: YYYY-MM
+  total: number;
+  itemCount: number;        // receipts (past) or expected milestone amounts (next) counted
+  undatedReceipts: number;  // receipts without a received date (past only; not shown)
+  currency: string;
+  conversion: { missing: string[]; estimated: string[] };
+}
+
 export interface DashboardSummary {
   fy: string;
+  /** Display currency every amount is converted into */
   currency: Currency;
+  /** Currencies maintained in the rate grid (display-currency options) */
+  currencies: string[];
+  /** Conversion notes: pairs with no rate (left out) and carried-forward rates */
+  conversion: { missing: string[]; estimated: string[] };
   forecast: ForecastSummary;
-  revenueInvoiced: number;
+  revenueForFY: number;
   revenueRealized: number;
   outstandingReceivables: number;
   overdueReceivables: number;
+  /** How many records each FY tile adds up */
+  /** Recognized in the FY and overdue, but due in another FY: in neither invoice tile's total */
+  overdueOtherFy?: number;
+  tileCounts?: {
+    forecasts: number;
+    pos: number;
+    outstandingInvoices: number;
+    overdueOtherFyInvoices: number;
+    overdueInvoices: number;
+    realizedInvoices: number;
+    undatedReceipts?: number;  // receipts without a received date, left out of Revenue Realized
+  };
   openSOWs: number;
   openPOs: number;
   alerts: ActionAlert[];
@@ -248,11 +374,8 @@ export interface DashboardSummary {
 export type SOWStatus =
   | 'draft'
   | 'submitted'
-  | 'linked'
-  | 'partially_accepted'
-  | 'accepted'
-  | 'closed'
-  | 'archived';
+  | 'signed'
+  | 'cancelled';
 
 export interface SOWDocument {
   _id: string;
@@ -267,9 +390,15 @@ export interface SOWDocument {
 
 export interface SOWMilestone {
   _id?: string;
+  milestoneNo?: string;
+  forecastMilestoneId?: string;
   description: string;
   amount: number;
-  deliveryDate: string; // ISO date string
+  recognitionDate?: string;
+  realizationDate?: string;
+  fy?: string;
+  quarter?: FiscalQuarterKey;
+  deliveryDate?: string; // Legacy SOWs
 }
 
 export interface SOW {
@@ -282,12 +411,15 @@ export interface SOW {
   title: string;
   description?: string;
   scope?: string;
+  sowDate?: string;
   startDate?: string;
   endDate?: string;
   totalValue?: number;
   signedValue: number;        // PO-confirmed amount (sum of PO allocations)
   currency?: Currency;
   milestones: SOWMilestone[];
+  milestoneSeries?: string;
+  nextMilestoneSequence?: number;
   currentVersion: number;
   status: SOWStatus;
   ownerId: string | User;
@@ -316,6 +448,10 @@ export interface POAmendment {
 export interface POAllocation {
   sowId: string | SOW;
   amount: number;
+  milestoneAllocations?: {
+    sowMilestoneId: string;
+    amount: number;
+  }[];
 }
 
 export interface PODocument {
@@ -357,6 +493,26 @@ export interface PO {
 
 export type InvoiceStatus = 'draft' | 'issued' | 'partial' | 'paid' | 'cancelled' | 'overdue';
 
+export type StatusActivityEntityType = 'forecast' | 'sow' | 'po' | 'invoice' | 'expenditure';
+
+export interface StatusActivity {
+  _id: string;
+  entityType: StatusActivityEntityType;
+  entityId: string;
+  entityNumber: string;
+  previousStatus?: string;
+  newStatus: string;
+  changedBy?: string | User;
+  changedAt: string;
+  forecastIds: string[];
+  sowIds: string[];
+  milestoneIds: string[];
+  poNumbers: string[];
+  invoiceNumbers: string[];
+  source: 'user' | 'system';
+  remarks?: string;
+}
+
 export interface InvoiceRequest {
   requestedBy: string | User;
   requestedAt: string;
@@ -365,11 +521,27 @@ export interface InvoiceRequest {
   remarks?: string;
 }
 
+/** One amount received against an invoice milestone. */
+export interface InvoiceReceipt {
+  amount: number;
+  date?: string;   // always set on new receipts; older ones can lack it
+  note?: string;
+}
+
 export interface InvoiceLineItem {
   poId: string | PO;
   poNumber: string;
   description: string;
   amount: number;
+  receivedAmount: number;
+  milestoneAllocations?: {
+    sowId: string | SOW;
+    sowMilestoneId: string;
+    amount: number;
+    receivedAmount?: number;  // total of receipts
+    receivedDate?: string;    // latest receipt's date
+    receipts?: InvoiceReceipt[];
+  }[];
 }
 
 export interface Invoice {
@@ -397,6 +569,8 @@ export interface Invoice {
   realizedAmount: number;
   outstandingAmount: number;
   overdueDays: number;
+  /** Past the pay-by date with something still to receive (worked out from today's date). */
+  isOverdue?: boolean;
   notes?: string;
   isActive: boolean;
   createdAt: string;
@@ -438,7 +612,14 @@ export type ExpenseCategory =
 export interface ExpenseLineItem {
   category: ExpenseCategory;
   description?: string;
+  /** Positive for an addition, negative for a reduction. */
   amount: number;
+  recordedBy?: string | User;
+  recordedAt?: string;
+  /** As typed in, when entered in another currency than the month's (amount is then the converted figure). */
+  enteredAmount?: number;
+  enteredCurrency?: string;
+  rate?: number;
 }
 
 export interface Expense {
@@ -449,6 +630,9 @@ export interface Expense {
   currency: Currency;
   lineItems: ExpenseLineItem[];
   totalAmount: number;
+  /** Present when listed with a display currency. */
+  displayAmount?: number;
+  displayCurrency?: string;
   isBudgeted: boolean;
   notes?: string;
   recordedBy: string | User;
@@ -492,7 +676,7 @@ export interface CommercialReference {
 // ─── Dashboard KPIs ───────────────────────────────────────────────────────────
 
 export interface DashboardKPIs {
-  revenueInvoiced: number;
+  revenueForFY: number;
   revenueRealized: number;
   revenueOutlook: number;
   outstandingReceivables: number;
@@ -506,12 +690,87 @@ export interface DashboardKPIs {
   fy: string;
 }
 
+export type AlertTrackingStatus = 'open' | 'in_progress' | 'closed';
+
+/** Status and comments users keep against an Action Required alert. */
+export interface AlertTracking {
+  status: AlertTrackingStatus;
+  /** Was Closed, but a record it did not cover has come up since. */
+  reopened: boolean;
+  comments: { id: string; text: string; byName?: string; at: string }[];
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
 export interface ActionAlert {
-  type: 'overdue_invoice' | 'pending_invoice_request' | 'sow_without_po' | 'missing_document' | 'draft_invoice' | 'red_cashflow';
+  /** Stable key the alert's status and comments are kept against. */
+  key: string;
+  /** The records the alert covers now. */
+  items: string[];
+  tracking?: AlertTracking;
   severity: 'critical' | 'warning' | 'info';
   count: number;
   message: string;
   link?: string;
+  /** Who should act, e.g. "Account Manager", and what they should do. */
+  owner?: string;
+  action?: string;
+}
+
+// ─── Receipts - Attention ─────────────────────────────────────────────────────
+// Amounts exclude tax and are in each invoice's own currency.
+
+export interface AttentionInvoice {
+  _id: string;
+  invoiceNumber: string;
+  customerName: string;
+  siteName?: string;
+  currency: string;
+  invoiceDate: string;
+  payByDate: string;
+  daysPastDue: number;
+  expected: number;
+  received: number;
+  outstanding: number;
+  requestedBy?: string;
+}
+
+export interface AgingRow {
+  customerName: string;
+  customerCode?: string;
+  currency: string;
+  notDue: number;
+  d1to30: number;
+  d31to60: number;
+  d61to90: number;
+  d90plus: number;
+  total: number;
+  count: number;
+}
+
+export interface ReceiptDifference {
+  key: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  customerName: string;
+  siteName?: string;
+  currency: string;
+  sowId?: string;
+  sowTitle?: string;
+  milestoneNo?: string;
+  milestoneDescription?: string;
+  expected: number;
+  received: number;
+  difference: number;
+  receivedDate?: string;
+}
+
+export interface ReceiptsAttention {
+  asOf: string;
+  overdue: AttentionInvoice[];
+  partial: AttentionInvoice[];
+  aging: AgingRow[];
+  differences: ReceiptDifference[];
 }
 
 // ─── API Response ─────────────────────────────────────────────────────────────
@@ -531,4 +790,40 @@ export interface PaginatedResponse<T> {
     page: number;
     limit: number;
   };
+}
+
+// ─── Reports ──────────────────────────────────────────────────────────────────
+
+export interface CustomerReportAmounts {
+  q1: number;
+  q2: number;
+  q3: number;
+  q4: number;
+  total: number;
+  outlook?: number;   // revenue report: Forecast outlook for the FY
+  count: number;      // POs (revenue) or invoices (receipts) contributing
+}
+
+export interface SiteReportRow extends CustomerReportAmounts {
+  siteId: string;           // 'none' for amounts with no site
+  siteName: string;
+  siteCode?: string;
+}
+
+export interface CustomerReportRow extends CustomerReportAmounts {
+  customerId: string;
+  customerName: string;
+  customerCode?: string;
+  sites: SiteReportRow[];
+}
+
+/** A by-customer FY report, all amounts in `currency`. */
+export interface CustomerReport {
+  fy: string;
+  currency: string;
+  currencies: string[];
+  conversion: { missing: string[]; estimated: string[] };
+  rows: CustomerReportRow[];
+  totals: CustomerReportAmounts;
+  undatedCount?: number;  // receipts report: receipts without a date, left out
 }

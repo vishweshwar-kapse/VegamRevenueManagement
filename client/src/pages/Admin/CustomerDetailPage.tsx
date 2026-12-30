@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   Typography, Tag, Button, Tabs, Skeleton, Alert, Breadcrumb,
-  Descriptions, Grid, Space, Card,
+  Descriptions, Grid, Space, Card, Tooltip,
 } from 'antd';
 import {
   ArrowLeftOutlined, EditOutlined, TeamOutlined, ApartmentOutlined,
@@ -15,6 +15,8 @@ import CustomerFormDrawer from './CustomerFormDrawer';
 import SitesTab from './tabs/SitesTab';
 import ContractCostsTab from './tabs/ContractCostsTab';
 import ContactsTab from './tabs/ContactsTab';
+import { AMOUNT_FORMAT } from '@/utils/format';
+import { describeRealizationRule } from '@/utils/creditPeriod';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -127,12 +129,15 @@ export default function CustomerDetailPage() {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-            <Button
-              icon={<ArrowLeftOutlined />}
-              size="small"
-              onClick={() => navigate('/admin/customers')}
-              style={{ marginTop: 2, flexShrink: 0 }}
-            />
+            <Tooltip title="Back to customers">
+              <Button
+                icon={<ArrowLeftOutlined />}
+                size="small"
+                aria-label="Back to customers"
+                onClick={() => navigate('/admin/customers')}
+                style={{ marginTop: 2, flexShrink: 0 }}
+              />
+            </Tooltip>
             <div>
               <Space wrap size={6}>
                 <Text code style={{ fontSize: 13 }}>{customer.code}</Text>
@@ -153,9 +158,9 @@ export default function CustomerDetailPage() {
             </div>
           </div>
 
-          <Button icon={<EditOutlined />} onClick={() => setEditDrawerOpen(true)}>
-            {!isMobile && 'Edit'}
-          </Button>
+          <Tooltip title="Edit customer">
+            <Button icon={<EditOutlined />} onClick={() => setEditDrawerOpen(true)} />
+          </Tooltip>
         </div>
       </Card>
 
@@ -195,7 +200,7 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
           title="Customer Information"
           size="small"
           column={{ xs: 1, sm: 2, md: 2, lg: 3 }}
-          extra={<Button size="small" icon={<EditOutlined />} onClick={onEdit}>Edit</Button>}
+          extra={<Tooltip title="Edit"><Button size="small" icon={<EditOutlined />} onClick={onEdit} /></Tooltip>}
         >
           <Descriptions.Item label="Code">
             <Text code>{customer.code}</Text>
@@ -229,6 +234,11 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
           <Descriptions.Item label="Credit Period">
             {customer.defaultCreditPeriodDays} days
           </Descriptions.Item>
+          <Descriptions.Item label="Realization Rule">
+            {customer.realizationRule
+              ? describeRealizationRule(customer.realizationRule)
+              : 'Recognition date + credit period'}
+          </Descriptions.Item>
           {customer.notes && (
             <Descriptions.Item label="Notes" span={3}>{customer.notes}</Descriptions.Item>
           )}
@@ -248,7 +258,7 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <Text style={{ fontSize: 13 }}>SFS Platform License</Text>
                 <Text strong style={{ fontSize: 13 }}>
-                  {cs.currency} {cs.sfsDeploymentCost.toLocaleString()}
+                  {cs.currency} {cs.sfsDeploymentCost.toLocaleString(undefined, AMOUNT_FORMAT)}
                 </Text>
               </div>
             )}
@@ -270,7 +280,7 @@ function OverviewTab({ customer, onEdit }: { customer: Customer; onEdit: () => v
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                   {cs.moduleCosts.map((m, i) => (
                     <Tag key={i}>
-                      {m.moduleName.replace(/_/g, ' ')}: {cs.currency} {m.licenseCost.toLocaleString()}
+                      {m.moduleName.replace(/_/g, ' ')}: {cs.currency} {m.licenseCost.toLocaleString(undefined, AMOUNT_FORMAT)}
                     </Tag>
                   ))}
                 </div>

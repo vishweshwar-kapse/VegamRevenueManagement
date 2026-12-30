@@ -28,37 +28,57 @@ import type { ForecastStatus, SOWStatus, POStatus, InvoiceStatus } from '@/types
 
 export const FORECAST_STATUS_COLORS: Record<ForecastStatus, string> = {
   forecast_projected:            'blue',
-  partial_sow_partial_projected: 'gold',
-  partial_sow_partial_closed:    'cyan',
+  fc_partial_projected_signed:   'gold',
+  forecast_signed:               'cyan',
   forecast_cancelled:            'red',
+};
+
+/** Full form of a status label that is abbreviated, shown on hover. */
+export const FORECAST_STATUS_FULL_FORMS: Partial<Record<ForecastStatus, string>> = {
+  fc_partial_projected_signed: 'Forecast Projected / Signed: some milestones are still at Forecast or SoW, others are on a PO or invoice',
 };
 
 export const FORECAST_STATUS_LABELS: Record<ForecastStatus, string> = {
   forecast_projected:            'Forecast Projected',
-  partial_sow_partial_projected: 'Partial SoW/Partial Projected',
-  partial_sow_partial_closed:    'Partial SoW/Partial Closed',
+  fc_partial_projected_signed:   'FC Projected / Signed',
+  forecast_signed:               'Forecast Signed',
   forecast_cancelled:            'Forecast Cancelled',
 };
 
 export const SOW_STATUS_COLORS: Record<SOWStatus, string> = {
-  draft:              'default',
-  submitted:          'blue',
-  linked:             'cyan',
-  partially_accepted: 'gold',
-  accepted:           'green',
-  closed:             'orange',
-  archived:           'red',
+  draft:     'default',
+  submitted: 'blue',
+  signed:    'green',
+  cancelled: 'red',
 };
 
 export const SOW_STATUS_LABELS: Record<SOWStatus, string> = {
-  draft:              'Draft',
-  submitted:          'Submitted',
-  linked:             'Linked',
-  partially_accepted: 'Partially Accepted',
-  accepted:           'Fully Accepted',
-  closed:             'Closed/Cancelled',
-  archived:           'Archived',
+  draft:     'Draft',
+  submitted: 'Submitted',
+  signed:    'Signed',
+  cancelled: 'Cancelled',
 };
+
+export const SOW_STATUS_OPTIONS = (Object.keys(SOW_STATUS_LABELS) as SOWStatus[])
+  .map((value) => ({ value, label: SOW_STATUS_LABELS[value] }));
+
+// Stored values stay open/partial/closed/cancelled; these are the names users see.
+export const PO_STATUS_LABELS: Record<POStatus, string> = {
+  open:      'PO Received',
+  partial:   'Partially Invoiced',
+  closed:    'Fully Invoiced',
+  cancelled: 'PO Cancelled',
+};
+
+export const PO_STATUS_DESCRIPTIONS: Record<POStatus, string> = {
+  open:      'PO received from the customer; no milestone invoiced yet',
+  partial:   'Some of the PO\'s milestones are invoiced, others are not',
+  closed:    'Every milestone on the PO is invoiced',
+  cancelled: 'PO cancelled; its amount is left out of cashflow and revenue',
+};
+
+export const PO_STATUS_OPTIONS = (Object.keys(PO_STATUS_LABELS) as POStatus[])
+  .map((value) => ({ value, label: PO_STATUS_LABELS[value] }));
 
 export const PO_STATUS_COLORS: Record<POStatus, string> = {
   open:      'blue',

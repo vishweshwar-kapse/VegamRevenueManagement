@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import {
   Drawer, Form, Input, Select, Checkbox, Button, Divider,
   Typography, message,
@@ -7,6 +8,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { entitiesApi, CreateEntityPayload } from '@/api/entities';
 import { Entity } from '@/types';
 import { COUNTRIES, CURRENCY_OPTIONS } from '@/constants/masterData';
+import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
@@ -29,6 +31,8 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 }
 
 export default function EntityFormDrawer({ open, entity, onClose, onSuccess }: Props) {
+  const drawerWidth = useFormDrawerWidth();
+  const { markDirty, confirmClose } = useUnsavedChanges(open, entity?._id);
   const qc = useQueryClient();
   const isEdit = !!entity;
   const [form] = Form.useForm<CreateEntityPayload>();
@@ -79,15 +83,15 @@ export default function EntityFormDrawer({ open, entity, onClose, onSuccess }: P
 
   return (
     <Drawer
-      title={isEdit ? `Edit: ${entity?.name}` : 'Add Business Entity'}
+      title={isEdit ? `Edit Entity: ${entity?.name}` : 'New Entity'}
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose)}
       maskClosable={false}
-      width={600}
+      width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={() => confirmClose(onClose)}>Cancel</Button>
           <Button type="primary" loading={mutation.isPending} onClick={() => form.submit()}>
             {isEdit ? 'Save Changes' : 'Create Entity'}
           </Button>
@@ -96,6 +100,7 @@ export default function EntityFormDrawer({ open, entity, onClose, onSuccess }: P
     >
       <Form
         form={form}
+        onValuesChange={markDirty}
         layout="vertical"
         onFinish={(v) => mutation.mutate(v)}
         requiredMark="optional"
@@ -189,6 +194,7 @@ export default function EntityFormDrawer({ open, entity, onClose, onSuccess }: P
             name="gstin"
             label="GSTIN"
             extra="Indian GST registration number"
+            normalize={(v?: string) => (typeof v === 'string' ? v.toUpperCase() : v)}
             rules={[{
               pattern: /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[0-9A-Z]{1}Z[0-9A-Z]{1}$/,
               message: 'Invalid GSTIN format',
@@ -197,7 +203,7 @@ export default function EntityFormDrawer({ open, entity, onClose, onSuccess }: P
           >
             <Input placeholder="e.g. 27AABCV1234A1Z1" maxLength={15} style={{ textTransform: 'uppercase' }} />
           </Form.Item>
-          <Form.Item name="pan" label="PAN" extra="Company PAN" style={{ flex: 1 }}>
+          <Form.Item name="pan" label="PAN" extra="Company PAN" style={{ flex: 1 }} normalize={(v?: string) => (typeof v === 'string' ? v.toUpperCase() : v)}>
             <Input placeholder="e.g. AABCV1234A" maxLength={10} style={{ textTransform: 'uppercase' }} />
           </Form.Item>
         </div>

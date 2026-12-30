@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import { overdueState, receiptsOf } from '../services/receipts';
 
 export type InvoiceStatus = 'draft' | 'issued' | 'partial' | 'paid' | 'cancelled' | 'overdue';
 export type Currency = 'USD' | 'INR' | 'EUR' | 'GBP' | 'SGD' | 'AED';
@@ -11,22 +12,37 @@ export interface IInvoiceRequest {
   remarks?: string;
 }
 
+/** One amount received against an invoice milestone. */
+export interface IInvoiceReceipt {
+  amount: number;
+  date: Date;
+  note?: string;
+}
+
 /**
- * One billed line on the invoice — a single PO and the amount being invoiced
- * against it. An invoice can bill several POs together.
+ * The invoice's billed PO and the amount being invoiced against it.
  */
 export interface IInvoiceLineItem {
   poId: mongoose.Types.ObjectId;
   poNumber: string;       // Snapshot of the customer PO number at invoice time
   description: string;    // What is being billed for this PO
   amount: number;         // Amount invoiced against this PO
+  receivedAmount: number; // Amount received against this invoice line
+  milestoneAllocations?: {
+    sowId: mongoose.Types.ObjectId;
+    sowMilestoneId: mongoose.Types.ObjectId;
+    amount: number;
+    receivedAmount?: number; // Total of receipts; absent on invoices saved before per-milestone receipts
+    receivedDate?: Date;     // Latest receipt's date
+    receipts?: IInvoiceReceipt[]; // Each amount received, on its own date
+  }[];
 }
 
 export interface IInvoice extends Document {
   invoiceNumber: string;        // System-generated unique number
   customerId: mongoose.Types.ObjectId;
   plantId?: mongoose.Types.ObjectId;    // Which plant this invoice is billed to
-  lineItems: IInvoiceLineItem[];        // POs billed on this invoice
+  lineItems: IInvoiceLineItem[];        // One billed PO; array retained for legacy invoice compatibility
   poIds: mongoose.Types.ObjectId[];     // Flattened PO references (for filtering)
   sowId?: mongoose.Types.ObjectId;
   invoiceDate: Date;
@@ -79,12 +95,30 @@ const InvoiceRequestSchema = new Schema<IInvoiceRequest>(
   { _id: false }
 );
 
+const InvoiceReceiptSchema = new Schema<IInvoiceReceipt>(
+  {
+    amount: { type: Number, required: true, min: 0 },
+    date: { type: Date, required: true },
+    note: { type: String, maxlength: 200 },
+  },
+  { _id: false }
+);
+
 const InvoiceLineItemSchema = new Schema<IInvoiceLineItem>(
   {
     poId: { type: Schema.Types.ObjectId, ref: 'PO', required: true },
     poNumber: { type: String, required: true },
     description: { type: String, required: true },
     amount: { type: Number, required: true, min: 0 },
+    receivedAmount: { type: Number, default: 0, min: 0 },
+    milestoneAllocations: [{
+      sowId: { type: Schema.Types.ObjectId, ref: 'SOW', required: true },
+      sowMilestoneId: { type: Schema.Types.ObjectId, required: true },
+      amount: { type: Number, required: true, min: 0 },
+      receivedAmount: { type: Number, min: 0 },
+      receivedDate: { type: Date },
+      receipts: { type: [InvoiceReceiptSchema], default: undefined },
+    }],
   },
   { _id: false }
 );
@@ -172,22 +206,45 @@ const InvoiceSchema = new Schema<IInvoice>(
 
 // Compute totalAmount and outstandingAmount before save
 InvoiceSchema.pre('save', function (next) {
-  this.totalAmount = this.invoiceValue + (this.taxAmount || 0);
-  this.outstandingAmount = this.totalAmount - this.realizedAmount;
-
-  // Update overdue days for issued invoices
-  if (this.status === 'issued' || this.status === 'partial') {
-    const today = new Date();
-    if (today > this.payByDate) {
-      const diffTime = today.getTime() - this.payByDate.getTime();
-      this.overdueDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-      if (this.status === 'issued' && this.overdueDays > 0) {
-        this.status = 'overdue';
+  // Receipts are the source of each milestone's received total and latest date.
+  // Older milestones with one dated total get it as their first receipt.
+  for (const line of this.lineItems) {
+    const allocations = line.milestoneAllocations || [];
+    for (const allocation of allocations) {
+      if (allocation.receipts?.length) {
+        const receipts = receiptsOf(allocation);
+        allocation.receivedAmount = Math.round(receipts.reduce((sum, r) => sum + r.amount, 0) * 100) / 100;
+        allocation.receivedDate = receipts.reduce<Date | undefined>(
+          (latest, r) => (r.date && (!latest || r.date > latest) ? r.date : latest), undefined);
+      } else if ((allocation.receivedAmount || 0) > 0 && allocation.receivedDate) {
+        allocation.receipts = [{ amount: allocation.receivedAmount!, date: allocation.receivedDate }];
       }
-    } else {
-      this.overdueDays = 0;
+    }
+    if (allocations.some((allocation) => allocation.receivedAmount !== undefined)) {
+      line.receivedAmount = Math.min(
+        Math.round(allocations.reduce((sum, a) => sum + (a.receivedAmount || 0), 0) * 100) / 100,
+        line.amount,
+      );
     }
   }
+
+  this.totalAmount = this.invoiceValue + (this.taxAmount || 0);
+  this.realizedAmount = this.lineItems.reduce(
+    (sum, line) => sum + Number(line.receivedAmount || 0),
+    0,
+  );
+  // Receipts are captured per milestone, excluding tax, so a fully received
+  // invoice is settled even though realizedAmount does not include the tax.
+  this.outstandingAmount = this.status === 'paid' ? 0 : this.totalAmount - this.realizedAmount;
+  if (this.status === 'paid') this.overdueDays = 0;
+
+  // Overdue: past the pay-by date with something still to receive. A partly paid
+  // invoice keeps its Partially Paid status; the list shows it as overdue too
+  // (see overdueState, which the routes also apply when reading).
+  const { isOverdue, overdueDays } = overdueState(this);
+  this.overdueDays = overdueDays;
+  if (this.status === 'issued' && isOverdue) this.status = 'overdue';
+  if (this.status === 'overdue' && !isOverdue) this.status = 'issued';
 
   next();
 });

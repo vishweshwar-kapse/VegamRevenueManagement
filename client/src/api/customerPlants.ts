@@ -34,6 +34,10 @@ export const customerPlantsApi = {
       params: { isActive: true },
     }),
 
+  /** Every site, active or not — used where past data may sit on a deactivated site. */
+  listAllIncludingInactive: () =>
+    apiClient.get<ApiResponse<CustomerPlant[]>>('/customer-plants'),
+
   getById: (id: string) =>
     apiClient.get<ApiResponse<CustomerPlant>>(`/customer-plants/${id}`),
 

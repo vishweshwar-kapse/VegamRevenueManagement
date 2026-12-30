@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Card, Table, Button, Tag, Space, Typography, Select, Input, Statistic,
   Row, Col, Popconfirm, Tooltip, message, Grid, Empty, Modal,
@@ -7,21 +8,26 @@ import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import dayjs from 'dayjs';
+import QueryError from '@/components/QueryError';
 import { forecastsApi } from '@/api/forecasts';
 import { entitiesApi } from '@/api/entities';
 import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
-import { Forecast, ForecastStatus, Customer, CustomerPlant } from '@/types';
+import { Forecast, ForecastStatus, ForecastMilestoneStatus, Customer, CustomerPlant } from '@/types';
 import { useIsForecastUser, useAuthStore } from '@/store/authStore';
-import { FORECAST_STATUS_COLORS, FORECAST_STATUS_LABELS, COLORS, FONT_SIZE } from '@/constants/theme';
+import { FORECAST_STATUS_LABELS, FORECAST_STATUS_COLORS, FORECAST_STATUS_FULL_FORMS, COLORS, FONT_SIZE } from '@/constants/theme';
 import { fmt } from '@/utils/format';
 import BulkUploadSection from '@/components/BulkUpload/BulkUploadSection';
 import {
   ForecastRefData, FailedRow, generateTemplate, parseAndValidate,
-  buildErrorWorkbook, exportForecasts, payloadToFailedRow, saveBlob,
+  buildErrorWorkbook, exportForecasts, saveBlob,
 } from '@/utils/forecastBulk';
+import { rejectedRows } from '@/utils/bulkRules';
 import ForecastFormDrawer from './ForecastFormDrawer';
+import { CurrencyAmounts, CurrencyTotal, sumByCurrency } from '@/components/CurrencyTotals/CurrencyTotals';
+import {
+  MilestoneStatusCell, MilestoneStatusLineDef, MilestoneStatusTitle,
+} from '@/components/MilestoneStatus/MilestoneStatusCell';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -38,7 +44,20 @@ function getFYOptions(): string[] {
 }
 
 const FY_OPTIONS = getFYOptions();
-const CURRENT_FY = FY_OPTIONS[1];
+
+/** Lines of the Milestone Status column, in pipeline order. */
+const MILESTONE_STATUS_LINES: MilestoneStatusLineDef<keyof ForecastMilestoneStatus>[] = [
+  { key: 'forecast', label: 'Forecast', color: COLORS.textSecondary,
+    tip: 'Forecast milestones not yet on a SoW, or on a SoW still in Draft' },
+  { key: 'sow', label: 'SoW Submitted', color: COLORS.primary,
+    tip: 'Milestones on a submitted or signed SoW, the part not yet covered by a PO' },
+  { key: 'po', label: 'PO', color: COLORS.purple,
+    tip: 'Milestones with a PO, the part not yet invoiced' },
+  { key: 'invoiced', label: 'Invoiced', color: '#d46b08',
+    tip: 'Milestones invoiced, the part not yet received' },
+  { key: 'received', label: 'Amount received', color: COLORS.success,
+    tip: 'Milestones for which cash has been received, the amount received' },
+];
 
 export default function ForecastPage() {
   const screens = useBreakpoint();
@@ -49,34 +68,56 @@ export default function ForecastPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedForecast, setSelectedForecast] = useState<Forecast | null>(null);
-  const [fy, setFy] = useState(CURRENT_FY);
-  const [statusFilter, setStatusFilter] = useState<ForecastStatus | undefined>(undefined);
+  const [fy, setFy] = useState<string | undefined>(undefined);
+  const [statusFilter, setStatusFilter] = useState<keyof ForecastMilestoneStatus | undefined>(undefined);
+  // Links such as /forecast?status=forecast_cancelled open with that status filter.
+  const [searchParams] = useSearchParams();
+  const [forecastStatusFilter, setForecastStatusFilter] = useState<ForecastStatus | undefined>(() => {
+    const requested = searchParams.get('status');
+    return requested && requested in FORECAST_STATUS_LABELS ? requested as ForecastStatus : undefined;
+  });
   const [search, setSearch] = useState('');
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['forecasts', fy, statusFilter],
-    queryFn: () => forecastsApi.list({ fy, status: statusFilter, limit: 200 }),
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['forecasts', fy],
+    queryFn: () => forecastsApi.list({ fy, limit: 200 }),
     enabled: isForecastUser,
+    // Statuses follow SoWs, POs and invoices, so load them afresh on each visit.
+    staleTime: 0,
   });
 
   const rawForecasts: Forecast[] = (data?.data as any)?.data || [];
+  const forecastIds = rawForecasts.map((forecast) => forecast._id);
+  const { data: milestoneStatusResponse, isLoading: isMilestoneStatusLoading } = useQuery({
+    queryKey: ['forecasts', 'milestone-status', forecastIds],
+    queryFn: () => forecastsApi.milestoneStatus(forecastIds),
+    enabled: isForecastUser && forecastIds.length > 0,
+    // POs and invoices change these figures without touching forecasts, so refetch on each visit.
+    staleTime: 0,
+  });
+  const milestoneStatus = milestoneStatusResponse?.data?.data || {};
+  // A forecast matches a milestone status if any of its milestones is at that stage.
+  const statusMatched = rawForecasts
+    .filter((f) => !forecastStatusFilter || f.status === forecastStatusFilter)
+    .filter((f) => !statusFilter || !!milestoneStatus[f._id]?.[statusFilter]);
   const forecasts = search
-    ? rawForecasts.filter((f) => {
+    ? statusMatched.filter((f) => {
         const cName = typeof f.customerId === 'string' ? '' : (f.customerId as Customer).name;
         const pName = typeof f.plantId === 'string' ? '' : (f.plantId as CustomerPlant).plantName;
         return (
+          (f.title ?? '').toLowerCase().includes(search.toLowerCase()) ||
           f.description.toLowerCase().includes(search.toLowerCase()) ||
           f.forecastId.toLowerCase().includes(search.toLowerCase()) ||
           cName.toLowerCase().includes(search.toLowerCase()) ||
           pName.toLowerCase().includes(search.toLowerCase())
         );
       })
-    : rawForecasts;
+    : statusMatched;
 
   const deactivateMutation = useMutation({
     mutationFn: (id: string) => forecastsApi.deactivate(id),
     onSuccess: () => {
-      message.success('Forecast removed');
+      message.success('Forecast deleted');
       qc.invalidateQueries({ queryKey: ['forecasts'] });
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
     },
@@ -134,7 +175,7 @@ export default function ForecastPage() {
   const handleUpload = async (file: File) => {
     try {
       const ref = await loadRefData();
-      const { valid, failed, totalDataRows } = await parseAndValidate(file, ref);
+      const { valid, failed, totalDataRows, totalRecords } = await parseAndValidate(file, ref);
 
       if (totalDataRows === 0) {
         message.warning('The uploaded file has no data rows.');
@@ -153,7 +194,7 @@ export default function ForecastPage() {
             err?.response?.data?.message ||
             err?.response?.data?.errors?.[0]?.msg ||
             'Server rejected this record';
-          serverFailed.push(payloadToFailedRow(item.payload, ref, msg));
+          serverFailed.push(...rejectedRows(item.rows, msg));
         }
       }
 
@@ -167,7 +208,7 @@ export default function ForecastPage() {
         saveBlob(await buildErrorWorkbook(ref, allFailed), `forecast-upload-errors-${today()}.xlsx`);
         Modal.warning({
           title: 'Some records could not be uploaded',
-          content: `${uploaded} of ${totalDataRows} record(s) uploaded. ${allFailed.length} failed validation — a file containing only the failed rows has been downloaded, with the reason commented on each flagged cell.`,
+          content: `${uploaded} of ${totalRecords} record(s) uploaded. ${allFailed.length} row(s) could not be uploaded — a file with only those rows has been downloaded, with the reason commented on each flagged cell.`,
         });
       } else {
         Modal.success({
@@ -186,32 +227,50 @@ export default function ForecastPage() {
       return;
     }
     try {
-      saveBlob(await exportForecasts(forecasts), `forecasts-${fy}-${today()}.xlsx`);
+      saveBlob(await exportForecasts(forecasts), `forecasts-${fy ?? 'all'}-${today()}.xlsx`);
     } catch {
       message.error('Failed to export records');
     }
   };
 
-  // Signed / projected reflect actual PO-confirmed amounts (not whole-forecast
-  // status buckets) so partial PO signing is visible immediately.
-  const total = forecasts.reduce((s, f) => s + f.totalValue, 0);
-  const signed = forecasts.reduce((s, f) => s + (f.signedValue || 0), 0);
-  const projected = forecasts.reduce(
-    (s, f) => s + (f.projectedValue ?? Math.max(f.totalValue - (f.signedValue || 0), 0)),
-    0
-  );
+  // Kept apart per currency: amounts are never converted for display.
+  const totalValue: CurrencyTotal[] = sumByCurrency(forecasts, (f) => f.currency, (f) => f.totalValue || 0);
+  // Count of listed forecasts in each status, every status listed even at 0.
+  const FORECAST_STATUS_TEXT_COLORS: Record<ForecastStatus, string> = {
+    forecast_projected: COLORS.primary,
+    fc_partial_projected_signed: '#d48806',
+    forecast_signed: '#08979c',
+    forecast_cancelled: COLORS.error,
+  };
+  const statusCounts = (Object.keys(FORECAST_STATUS_LABELS) as ForecastStatus[]).map((status) => ({
+    status,
+    label: FORECAST_STATUS_LABELS[status],
+    color: FORECAST_STATUS_TEXT_COLORS[status],
+    count: forecasts.filter((f) => f.status === status).length,
+  }));
 
   const columns = [
     {
-      title: 'Forecast ID',
+      // Forecast ID on top, its title below, to keep the table narrow.
+      title: 'Forecast ID / Title',
       dataIndex: 'forecastId',
       key: 'forecastId',
-      width: 130,
-      render: (id: string) => <Text code style={{ fontSize: 12 }}>{id}</Text>,
+      width: 200,
+      render: (id: string, r: Forecast) => (
+        <div>
+          <Text code style={{ fontSize: FONT_SIZE.sm, whiteSpace: 'nowrap' }}>{id}</Text>
+          {r.title ? (
+            <Tooltip title={r.title}>
+              <Text ellipsis style={{ display: 'block', maxWidth: 180, fontSize: FONT_SIZE.sm }}>{r.title}</Text>
+            </Tooltip>
+          ) : <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.sm }}>—</Text>}
+        </div>
+      ),
     },
     {
       title: 'Customer / Site',
       key: 'customer',
+      width: 170,
       render: (_: unknown, r: Forecast) => {
         const customer = typeof r.customerId === 'string' ? null : r.customerId as Customer;
         const plant = typeof r.plantId === 'string' ? null : r.plantId as CustomerPlant;
@@ -228,32 +287,6 @@ export default function ForecastPage() {
       },
     },
     {
-      title: 'Description',
-      dataIndex: 'description',
-      key: 'description',
-      render: (d: string) => (
-        <Tooltip title={d}>
-          <Text ellipsis style={{ maxWidth: 200, fontSize: 13 }}>{d}</Text>
-        </Tooltip>
-      ),
-    },
-    {
-      title: 'FY',
-      dataIndex: 'fy',
-      key: 'fy',
-      width: 80,
-      render: (v: string) => <Tag>{v}</Tag>,
-    },
-    {
-      title: 'Status',
-      dataIndex: 'status',
-      key: 'status',
-      width: 90,
-      render: (s: ForecastStatus) => (
-        <Tag color={FORECAST_STATUS_COLORS[s]}>{FORECAST_STATUS_LABELS[s] || s}</Tag>
-      ),
-    },
-    {
       title: 'Total Value',
       dataIndex: 'totalValue',
       key: 'totalValue',
@@ -264,57 +297,53 @@ export default function ForecastPage() {
       ),
     },
     {
-      title: 'Signed / Pending',
-      key: 'signed',
-      width: 150,
-      align: 'right' as const,
-      render: (_: unknown, r: Forecast) => {
-        const signedVal = r.signedValue || 0;
-        const pending = r.projectedValue ?? Math.max(r.totalValue - signedVal, 0);
-        const fullySigned = r.totalValue > 0 && signedVal >= r.totalValue;
-        return (
-          <div>
-            <Text style={{ fontSize: FONT_SIZE.sm, color: COLORS.success }}>
-              {fmt(signedVal, r.currency)}
-            </Text>
-            <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.xs }}>
-              {fullySigned ? 'Fully signed' : `${fmt(pending, r.currency)} pending`}
-            </Text>
-          </div>
-        );
-      },
+      title: <MilestoneStatusTitle label="FC MS Status" fullLabel="Forecast Milestone Status" />,
+      key: 'milestoneStatus',
+      width: 250,
+      render: (_: unknown, r: Forecast) => (
+        <MilestoneStatusCell
+          summary={milestoneStatus[r._id]}
+          lines={MILESTONE_STATUS_LINES}
+          currency={r.currency}
+          loading={isMilestoneStatusLoading}
+        />
+      ),
     },
     {
       title: 'Owner',
       key: 'owner',
-      width: 120,
+      width: 110,
       render: (_: unknown, r: Forecast) => {
         const owner = typeof r.ownerId === 'string' ? null : (r.ownerId as any);
         return <Text style={{ fontSize: FONT_SIZE.sm }}>{owner?.name || '—'}</Text>;
       },
     },
     {
-      title: 'Created',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 100,
-      render: (d: string) => <Text style={{ fontSize: FONT_SIZE.xs }}>{dayjs(d).format('DD MMM YY')}</Text>,
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 160,
+      render: (status: ForecastStatus) => (
+        <Tooltip title={FORECAST_STATUS_FULL_FORMS[status]}>
+          <Tag color={FORECAST_STATUS_COLORS[status]} style={{ marginInlineEnd: 0 }}>{FORECAST_STATUS_LABELS[status] || status}</Tag>
+        </Tooltip>
+      ),
     },
     {
       title: '',
       key: 'actions',
-      width: 80,
+      width: 72,
       render: (_: unknown, r: Forecast) => (
         <Space size={4}>
           <Tooltip title="Edit">
             <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
           </Tooltip>
-          <Tooltip title="Remove">
+          <Tooltip title="Delete">
             <Popconfirm
-              title="Remove this forecast?"
+              title="Delete this forecast?"
               description="This action cannot be undone."
               onConfirm={() => deactivateMutation.mutate(r._id)}
-              okText="Remove"
+              okText="Delete"
               okButtonProps={{ danger: true }}
             >
               <Button size="small" danger icon={<DeleteOutlined />} />
@@ -343,28 +372,39 @@ export default function ForecastPage() {
           </Text>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          {!isMobile && 'New Forecast'}
+          {isMobile ? 'New' : 'New Forecast'}
         </Button>
       </div>
 
       {/* Summary strip */}
       <Row gutter={[10, 10]} style={{ marginBottom: 16 }}>
-        {[
-          { label: 'Total Forecast', value: total,     color: COLORS.primary },
-          { label: 'Signed',         value: signed,    color: COLORS.success },
-          { label: 'Projected',      value: projected, color: COLORS.purple },
-        ].map((item) => (
-          <Col xs={8} key={item.label}>
-            <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
-              <Statistic
-                title={<span style={{ fontSize: FONT_SIZE.xs }}>{item.label}</span>}
-                value={item.value}
-                formatter={(v) => fmt(Number(v))}
-                valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}
-              />
-            </Card>
-          </Col>
-        ))}
+        <Col xs={24} sm={6}>
+          <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
+            <Statistic
+              title={<span style={{ fontSize: FONT_SIZE.xs }}>Total Forecasts</span>}
+              value={forecasts.length}
+              valueStyle={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: COLORS.primary }}
+            />
+            <CurrencyAmounts totals={totalValue} color="rgba(0,0,0,0.45)" fontSize={FONT_SIZE.xs} />
+          </Card>
+        </Col>
+        <Col xs={24} sm={18}>
+          <Card size="small" style={{ height: '100%' }} styles={{ body: { padding: '10px 14px' } }}>
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.xs, display: 'block', marginBottom: 4 }}>
+              Forecasts by status
+            </Text>
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: 8 }}>
+              {statusCounts.map((item) => (
+                <div key={item.status}>
+                  <div style={{ fontSize: isMobile ? FONT_SIZE.lg : FONT_SIZE.xl, color: item.color }}>{item.count}</div>
+                  <Tooltip title={FORECAST_STATUS_FULL_FORMS[item.status]}>
+                    <Text type="secondary" style={{ fontSize: FONT_SIZE.xs }}>{item.label}</Text>
+                  </Tooltip>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </Col>
       </Row>
 
       {/* Filters */}
@@ -372,26 +412,33 @@ export default function ForecastPage() {
         <Space wrap>
           <Select
             value={fy}
+            placeholder="All fiscal years"
+            allowClear
             onChange={setFy}
-            style={{ width: 120 }}
+            style={{ width: 150 }}
             options={FY_OPTIONS.map((f) => ({ value: f, label: f }))}
           />
           <Select
-            value={statusFilter}
-            placeholder="All statuses"
+            value={forecastStatusFilter}
+            placeholder="All forecast statuses"
             allowClear
-            style={{ width: 240 }}
+            style={{ width: 200 }}
+            onChange={setForecastStatusFilter}
+            options={(Object.keys(FORECAST_STATUS_LABELS) as ForecastStatus[])
+              .map((value) => ({ value, label: FORECAST_STATUS_LABELS[value] }))}
+          />
+          <Select
+            value={statusFilter}
+            placeholder="All milestone statuses"
+            allowClear
+            style={{ width: 200 }}
             onChange={setStatusFilter}
-            options={[
-              { value: 'forecast_projected',            label: 'Forecast Projected' },
-              { value: 'partial_sow_partial_projected', label: 'Partial SoW/Partial Projected' },
-              { value: 'partial_sow_partial_closed',    label: 'Partial SoW/Partial Closed' },
-              { value: 'forecast_cancelled',            label: 'Forecast Cancelled' },
-            ]}
+            loading={!!statusFilter && isMilestoneStatusLoading}
+            options={MILESTONE_STATUS_LINES.map(({ key, label }) => ({ value: key, label }))}
           />
           <Input
             prefix={<SearchOutlined />}
-            placeholder="Search customer, site or description…"
+            placeholder="Search customer, site, title or description…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             allowClear
@@ -410,6 +457,7 @@ export default function ForecastPage() {
       />
 
       {/* Table */}
+      {isError && <QueryError what="forecasts" onRetry={() => refetch()} />}
       <Card size="small" styles={{ body: { padding: 0 } }}>
         <Table
           dataSource={forecasts}
@@ -418,8 +466,10 @@ export default function ForecastPage() {
           loading={isLoading}
           pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (t) => `${t} forecasts` }}
           size="small"
-          scroll={{ x: 1050 }}
-          locale={{ emptyText: 'No forecasts found. Create your first forecast.' }}
+          scroll={{ x: 1090 }}
+          locale={{ emptyText: search || fy || statusFilter || forecastStatusFilter
+            ? 'No forecasts match the filters.'
+            : 'No forecasts yet. Press New Forecast to add one.' }}
         />
       </Card>
 
@@ -428,7 +478,7 @@ export default function ForecastPage() {
         forecast={selectedForecast}
         onClose={() => setDrawerOpen(false)}
         onSuccess={(savedFy) => {
-          if (savedFy !== fy) setFy(savedFy);
+          if (fy && savedFy && savedFy !== fy) setFy(savedFy);
           setDrawerOpen(false);
         }}
       />

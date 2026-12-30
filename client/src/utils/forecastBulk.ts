@@ -1,32 +1,36 @@
-import type ExcelJS from 'exceljs';
 import { Entity, Customer, CustomerPlant, Forecast, ForecastStatus } from '@/types';
 import { CreateForecastPayload } from '@/api/forecasts';
+import {
+  loadExcelJS, workbookToBlob, styleHeaderRow, setupSheet, addHeaderHints, refRange,
+  parseAmount, parseDate, writeFailedRows, FailedRow, saveBlob,
+} from './excelBulk';
+import {
+  idOf, headersMatch, OLD_TEMPLATE_MESSAGE, readDataRows, groupBy, checkSameAcrossRows, groupFailures,
+  recognitionDateOf, defaultRealizationDate, creditDaysOf, realizationRuleOf, BulkParseResult, CheckedRow,
+} from './bulkRules';
+import { AMOUNT_FORMAT } from '@/utils/format';
 
-// ExcelJS (~900 kB) is loaded on demand so it stays out of the page chunk and
-// is only fetched when a bulk action actually runs.
-const loadExcelJS = async () => (await import('exceljs')).default;
+export type { FailedRow };
+export { saveBlob };
 
 /**
- * Bulk-upload helpers for Forecasts.
- *
- * One spreadsheet row = one forecast with a single-FY quarterly distribution
- * (the common case). Entities, customers and sites are referenced by their
- * human-readable codes and resolved to IDs during validation.
+ * Bulk upload for Forecasts. One spreadsheet row is one dated revenue milestone;
+ * rows with the same Entity, Customer, Site, Forecast Title and Forecast Date
+ * make up one forecast — the same entry the Forecast form takes. Entities,
+ * customers and sites are referenced by code and resolved to IDs.
  */
 
-// Template column order. 1-based indices are used when attaching per-cell
-// error comments to the returned error workbook, so keep COL in sync.
 export const TEMPLATE_HEADERS = [
   'Entity Code',
   'Customer Code',
   'Site Code',
+  'Forecast Title',
   'Description',
-  'Primary FY',
+  'Forecast Date',
   'Status',
-  'Q1 Amount',
-  'Q2 Amount',
-  'Q3 Amount',
-  'Q4 Amount',
+  'Recognition Month',
+  'Realization Month',
+  'Milestone Amount',
   'Notes',
 ] as const;
 
@@ -34,19 +38,18 @@ const COL = {
   entityCode: 1,
   customerCode: 2,
   siteCode: 3,
-  description: 4,
-  fy: 5,
-  status: 6,
-  q1: 7,
-  q2: 8,
-  q3: 9,
-  q4: 10,
+  title: 4,
+  description: 5,
+  forecastDate: 6,
+  status: 7,
+  recognitionMonth: 8,
+  realizationMonth: 9,
+  amount: 10,
   notes: 11,
 } as const;
 
+const WIDTHS = [14, 16, 16, 32, 40, 14, 26, 18, 18, 16, 30];
 const SHEET_NAME = 'Forecasts';
-const HEADER_ARGB = 'FF1F4E78'; // dark blue
-const ERROR_ARGB = 'FFFDE7E9'; // light red
 
 export interface ForecastRefData {
   entities: Entity[];
@@ -54,21 +57,10 @@ export interface ForecastRefData {
   plants: CustomerPlant[];
 }
 
-export interface FailedRow {
-  values: (string | number | null)[];
-  errors: { col: number; message: string }[];
-}
-
-export interface ParsedResult {
-  valid: { rowNumber: number; payload: CreateForecastPayload }[];
-  failed: FailedRow[];
-  totalDataRows: number;
-}
-
 const STATUS_LABELS: Record<ForecastStatus, string> = {
   forecast_projected: 'Forecast Projected',
-  partial_sow_partial_projected: 'Partial SoW/Partial Projected',
-  partial_sow_partial_closed: 'Partial SoW/Partial Closed',
+  fc_partial_projected_signed: 'FC Projected / Signed',
+  forecast_signed: 'Forecast Signed',
   forecast_cancelled: 'Forecast Cancelled',
 };
 
@@ -79,10 +71,13 @@ const STATUS_BY_INPUT: Record<string, ForecastStatus> = (() => {
     m[code.toLowerCase()] = code;
     m[STATUS_LABELS[code].toLowerCase()] = code;
   });
+  m['partial_sow_partial_projected'] = 'fc_partial_projected_signed';
+  m['partial sow/partial projected'] = 'fc_partial_projected_signed';
+  m['fc partial projected / signed'] = 'fc_partial_projected_signed'; // earlier label
+  m['partial_sow_partial_closed'] = 'forecast_signed';
+  m['partial sow/partial closed'] = 'forecast_signed';
   return m;
 })();
-
-const FY_PATTERN = /^FY\d{2}-\d{2}$/i;
 
 export function getFYOptions(): string[] {
   const now = new Date();
@@ -95,171 +90,77 @@ export function getFYOptions(): string[] {
   });
 }
 
-// ── Cell readers ─────────────────────────────────────────────────────────────
-
-function cellToString(value: ExcelJS.CellValue): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'object') {
-    // Rich text / formula result / hyperlink shapes
-    const anyVal = value as any;
-    if (Array.isArray(anyVal.richText)) return anyVal.richText.map((r: any) => r.text).join('').trim();
-    if ('text' in anyVal) return String(anyVal.text).trim();
-    if ('result' in anyVal) return String(anyVal.result ?? '').trim();
-    return '';
-  }
-  return String(value).trim();
-}
-
-/** Returns { num } for a valid non-negative number, or { error } describing why not. */
-function parseAmount(value: ExcelJS.CellValue): { num: number } | { error: string } {
-  const s = cellToString(value);
-  if (s === '') return { num: 0 };
-  const n = Number(s.replace(/,/g, ''));
-  if (!Number.isFinite(n)) return { error: 'Not a valid number' };
-  if (n < 0) return { error: 'Must be ≥ 0' };
-  return { num: n };
-}
-
-// ── Blob helpers ─────────────────────────────────────────────────────────────
-
-async function workbookToBlob(wb: ExcelJS.Workbook): Promise<Blob> {
-  const buffer = await wb.xlsx.writeBuffer();
-  return new Blob([buffer], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
-}
-
-export function saveBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function styleHeaderRow(row: ExcelJS.Row): void {
-  row.eachCell((cell) => {
-    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_ARGB } };
-    cell.alignment = { vertical: 'middle', horizontal: 'left' };
-    cell.border = { bottom: { style: 'thin', color: { argb: 'FFBFBFBF' } } };
-  });
-  row.height = 20;
-}
-
-function setupForecastSheet(ws: ExcelJS.Worksheet): void {
-  ws.columns = [
-    { width: 14 }, { width: 16 }, { width: 16 }, { width: 40 }, { width: 12 },
-    { width: 26 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 30 },
-  ];
-  const header = ws.addRow(TEMPLATE_HEADERS as unknown as string[]);
-  styleHeaderRow(header);
-  ws.views = [{ state: 'frozen', ySplit: 1 }];
-}
-
 // ── 1. Template / error workbook (shared shell) ─────────────────────────────────
 
-// Builds the workbook shell — dropdowns, header hints and Reference sheet —
-// shared by both the blank template and the validation-error file. When
-// dataRows are supplied, they are written under the header and the failed cells
-// are highlighted with a comment, so the error file keeps the same dropdowns and
-// Reference data as the template.
+// Shared shell (dropdowns, hints, Reference sheet). With dataRows it becomes the
+// error file: failed rows written under the header with the bad cells flagged.
 async function buildForecastWorkbook(ref: ForecastRefData, dataRows: FailedRow[] = []): Promise<Blob> {
   const Excel = await loadExcelJS();
   const wb = new Excel.Workbook();
   wb.creator = 'Vegam Revenue Management';
   const ws = wb.addWorksheet(SHEET_NAME);
-  setupForecastSheet(ws);
+  setupSheet(ws, TEMPLATE_HEADERS as unknown as string[], WIDTHS);
 
-  const fyOptions = getFYOptions();
   const statusList = Object.values(STATUS_LABELS);
-
-  // Dropdown validation on the first 500 data rows. Entity/Customer/Site pull
-  // from Reference-sheet ranges (inline lists are capped at 255 chars and the
-  // code lists can be long); FY/Status are short enough to inline.
-  const refRange = (col: string, count: number) => `Reference!$${col}$2:$${col}$${count + 1}`;
   for (let r = 2; r <= 500; r += 1) {
-    if (ref.entities.length > 0) {
+    if (ref.entities.length) {
       ws.getCell(r, COL.entityCode).dataValidation = {
         type: 'list', allowBlank: false, formulae: [refRange('A', ref.entities.length)],
-        showErrorMessage: true, errorTitle: 'Invalid entity',
-        error: 'Pick an Entity Code from the dropdown (see the Reference sheet).',
+        showErrorMessage: true, errorTitle: 'Invalid entity', error: 'Pick an Entity Code from the dropdown (see the Reference sheet).',
       };
     }
-    if (ref.customers.length > 0) {
+    if (ref.customers.length) {
       ws.getCell(r, COL.customerCode).dataValidation = {
         type: 'list', allowBlank: false, formulae: [refRange('C', ref.customers.length)],
-        showErrorMessage: true, errorTitle: 'Invalid customer',
-        error: 'Pick a Customer Code from the dropdown (see the Reference sheet).',
+        showErrorMessage: true, errorTitle: 'Invalid customer', error: 'Pick a Customer Code from the dropdown (see the Reference sheet).',
       };
     }
-    if (ref.plants.length > 0) {
+    if (ref.plants.length) {
       ws.getCell(r, COL.siteCode).dataValidation = {
         type: 'list', allowBlank: false, formulae: [refRange('E', ref.plants.length)],
-        showErrorMessage: true, errorTitle: 'Invalid site',
-        error: 'Pick a Site Code from the dropdown — it must belong to the chosen customer (see the Reference sheet).',
+        showErrorMessage: true, errorTitle: 'Invalid site', error: 'Pick a Site Code belonging to the chosen customer (see the Reference sheet).',
       };
     }
-    ws.getCell(r, COL.fy).dataValidation = {
-      type: 'list', allowBlank: false, formulae: [`"${fyOptions.join(',')}"`],
-    };
-    ws.getCell(r, COL.status).dataValidation = {
-      type: 'list', allowBlank: true, formulae: [`"${statusList.join(',')}"`],
-    };
+    ws.getCell(r, COL.status).dataValidation = { type: 'list', allowBlank: true, formulae: [`"${statusList.join(',')}"`] };
   }
 
-  // Header hover-comments for guidance — deliberately NO example data row, so
-  // nothing gets accidentally imported from the template itself.
-  const header = ws.getRow(1);
-  const hint = (col: number, text: string) => { header.getCell(col).note = text; };
-  hint(COL.entityCode, 'Required. Must match an Entity Code on the Reference sheet.');
-  hint(COL.customerCode, 'Required. Must match a Customer Code on the Reference sheet.');
-  hint(COL.siteCode, 'Required. A Site Code belonging to that customer (see Reference sheet).');
-  hint(COL.description, 'Required. Free-text description of the forecast.');
-  hint(COL.fy, `Required. Financial year, e.g. ${fyOptions[1]}.`);
-  hint(COL.status, 'Optional. Defaults to "Forecast Projected".');
-  hint(COL.q1, 'Quarter amount (number ≥ 0). At least one quarter must be > 0.');
-
-  // Error file: write the failed rows and flag the offending cells.
-  dataRows.forEach((f) => {
-    const dataRow = ws.addRow(f.values);
-    f.errors.forEach(({ col, message }) => {
-      const cell = dataRow.getCell(col);
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ERROR_ARGB } };
-      cell.note = { texts: [{ text: message }], margins: { insetmode: 'auto' } } as ExcelJS.Comment;
-    });
+  addHeaderHints(ws, {
+    [COL.entityCode]: 'Required. Must match an Entity Code on the Reference sheet.',
+    [COL.customerCode]: 'Required. Must match a Customer Code on the Reference sheet.',
+    [COL.siteCode]: 'Required. A Site Code belonging to that customer (see Reference sheet).',
+    [COL.title]: 'Required. Rows with the same Entity, Customer, Site, Forecast Title and Forecast Date form one forecast — one row per milestone.',
+    [COL.description]: 'Required. Same on every row of the forecast.',
+    [COL.forecastDate]: "Required. Date of the forecast, e.g. 2026-04-15. Sets the forecast's FY.",
+    [COL.status]: 'Optional. Only "Forecast Cancelled" is taken from here; otherwise the status is set from the milestones (a new forecast starts as "Forecast Projected"). Same on every row of the forecast.',
+    [COL.recognitionMonth]: 'Required. Invoice submission (recognition) month; any date in the month, e.g. 2026-06-01.',
+    [COL.realizationMonth]: 'Optional. Month the cash is expected. Leave blank to take the recognition date plus the site\'s credit period, as the form does.',
+    [COL.amount]: 'Required. Milestone amount (number > 0). The forecast\'s Projection Value is the total of its milestones.',
   });
 
-  // Reference sheet — the dropdowns above pull their lists from fixed columns
-  // here: Entity Code = A, Customer Code = C, Site Code = E (all starting row 2).
-  // Keep this layout in sync with the refRange() calls.
+  writeFailedRows(ws, dataRows);
+
+  // Reference sheet: Entity = A, Customer = C, Site = E (dropdown sources).
   const refWs = wb.addWorksheet('Reference');
   refWs.columns = [
-    { width: 18 }, { width: 30 }, // A,B Entity
-    { width: 18 }, { width: 30 }, // C,D Customer
-    { width: 18 }, { width: 30 }, { width: 28 }, // E,F,G Site
+    { width: 18 }, { width: 30 }, { width: 18 }, { width: 30 },
+    { width: 18 }, { width: 30 }, { width: 28 }, { width: 18 },
   ];
   styleHeaderRow(refWs.addRow([
-    'Entity Code', 'Entity Name',
-    'Customer Code', 'Customer Name',
-    'Site Code', 'Site Name', 'Belongs to Customer',
+    'Entity Code', 'Entity Name', 'Customer Code', 'Customer Name',
+    'Site Code', 'Site Name', 'Belongs to Customer', 'Credit Period (days)',
   ]));
-
   const rows = Math.max(ref.entities.length, ref.customers.length, ref.plants.length);
   for (let i = 0; i < rows; i += 1) {
     const e = ref.entities[i];
     const c = ref.customers[i];
     const p = ref.plants[i];
-    const pCust = p
-      ? (typeof p.customerId === 'string' ? '' : (p.customerId as Customer)?.name ?? '')
-      : '';
+    const owner = p ? ref.customers.find((customer) => customer._id === idOf(p.customerId)) : undefined;
     refWs.addRow([
       e?.entityCode ?? '', e?.name ?? '',
       c?.code ?? '', c?.name ?? '',
-      p?.plantCode ?? '', p?.plantName ?? '', pCust,
+      p?.plantCode ?? '', p?.plantName ?? '',
+      p ? (typeof p.customerId === 'string' ? owner?.name ?? '' : (p.customerId as Customer)?.name ?? '') : '',
+      p ? (creditDaysOf(owner, p) ?? '') : '',
     ]);
   }
 
@@ -270,144 +171,128 @@ export const generateTemplate = (ref: ForecastRefData): Promise<Blob> => buildFo
 
 // ── 2. Parse & validate an uploaded file ────────────────────────────────────────
 
+export type ParsedResult = BulkParseResult<CreateForecastPayload>;
+
 export async function parseAndValidate(file: File, ref: ForecastRefData): Promise<ParsedResult> {
   const Excel = await loadExcelJS();
-  const buffer = await file.arrayBuffer();
   const wb = new Excel.Workbook();
-  await wb.xlsx.load(buffer);
+  await wb.xlsx.load(await file.arrayBuffer());
   const ws = wb.getWorksheet(SHEET_NAME) ?? wb.worksheets[0];
   if (!ws) throw new Error('The uploaded file has no worksheets.');
+  // Columns are read by position, so an older template would be misread.
+  if (!headersMatch(ws, TEMPLATE_HEADERS)) throw new Error(OLD_TEMPLATE_MESSAGE);
 
-  // Lookup maps (case-insensitive on code).
   const entityByCode = new Map(ref.entities.map((e) => [e.entityCode.toLowerCase(), e]));
   const customerByCode = new Map(ref.customers.map((c) => [c.code.toLowerCase(), c]));
   const plantByCode = new Map(ref.plants.map((p) => [p.plantCode.toLowerCase(), p]));
 
-  const valid: ParsedResult['valid'] = [];
-  const failed: FailedRow[] = [];
-  let totalDataRows = 0;
+  const rows = readDataRows(ws, TEMPLATE_HEADERS.length);
+  const result: ParsedResult = { valid: [], failed: [], totalDataRows: rows.length, totalRecords: 0 };
 
-  ws.eachRow((row, rowNumber) => {
-    if (rowNumber === 1) return; // header
+  const groups = groupBy(rows, (row) => [COL.entityCode, COL.customerCode, COL.siteCode, COL.title, COL.forecastDate]
+    .map((col) => row.get(col).toLowerCase()).join('|'));
+  result.totalRecords = groups.length;
 
-    const values: (string | number | null)[] = [];
-    for (let c = 1; c <= TEMPLATE_HEADERS.length; c += 1) {
-      values.push(cellToString(row.getCell(c).value) || null);
-    }
-    // Skip completely empty rows.
-    if (values.every((v) => v === null || v === '')) return;
-    totalDataRows += 1;
+  groups.forEach((group) => {
+    const first = group[0];
+    checkSameAcrossRows(group, [
+      { col: COL.description, label: 'Description' },
+      { col: COL.status, label: 'Status' },
+      { col: COL.notes, label: 'Notes' },
+    ]);
 
-    const errors: FailedRow['errors'] = [];
-    const get = (col: number) => cellToString(row.getCell(col).value);
+    // Record-level fields, checked on the first row.
+    const entity = entityByCode.get(first.get(COL.entityCode).toLowerCase());
+    if (!first.get(COL.entityCode)) first.error(COL.entityCode, 'Entity Code is required');
+    else if (!entity) first.error(COL.entityCode, `No entity with code "${first.get(COL.entityCode)}"`);
 
-    // Entity
-    const entityCode = get(COL.entityCode);
-    const entity = entityByCode.get(entityCode.toLowerCase());
-    if (!entityCode) errors.push({ col: COL.entityCode, message: 'Entity Code is required' });
-    else if (!entity) errors.push({ col: COL.entityCode, message: `No entity with code "${entityCode}"` });
+    const customer = customerByCode.get(first.get(COL.customerCode).toLowerCase());
+    if (!first.get(COL.customerCode)) first.error(COL.customerCode, 'Customer Code is required');
+    else if (!customer) first.error(COL.customerCode, `No customer with code "${first.get(COL.customerCode)}" that you can use`);
 
-    // Customer
-    const customerCode = get(COL.customerCode);
-    const customer = customerByCode.get(customerCode.toLowerCase());
-    if (!customerCode) errors.push({ col: COL.customerCode, message: 'Customer Code is required' });
-    else if (!customer) errors.push({ col: COL.customerCode, message: `No customer with code "${customerCode}"` });
-
-    // Site (and it must belong to the customer)
-    const siteCode = get(COL.siteCode);
-    const plant = plantByCode.get(siteCode.toLowerCase());
-    if (!siteCode) {
-      errors.push({ col: COL.siteCode, message: 'Site Code is required' });
-    } else if (!plant) {
-      errors.push({ col: COL.siteCode, message: `No site with code "${siteCode}"` });
-    } else if (customer) {
-      const plantCustId = typeof plant.customerId === 'string' ? plant.customerId : plant.customerId?._id;
-      if (String(plantCustId) !== customer._id) {
-        errors.push({ col: COL.siteCode, message: `Site "${siteCode}" does not belong to customer "${customerCode}"` });
-      }
+    const plant = plantByCode.get(first.get(COL.siteCode).toLowerCase());
+    if (!first.get(COL.siteCode)) first.error(COL.siteCode, 'Site Code is required');
+    else if (!plant) first.error(COL.siteCode, `No site with code "${first.get(COL.siteCode)}" that you can use`);
+    else if (customer && idOf(plant.customerId) !== customer._id) {
+      first.error(COL.siteCode, `Site "${first.get(COL.siteCode)}" does not belong to customer "${first.get(COL.customerCode)}"`);
     }
 
-    // Description
-    const description = get(COL.description);
-    if (!description) errors.push({ col: COL.description, message: 'Description is required' });
+    const title = first.get(COL.title);
+    if (!title) first.error(COL.title, 'Forecast Title is required');
+    const description = first.get(COL.description);
+    if (!description) first.error(COL.description, 'Description is required');
 
-    // FY
-    const fy = get(COL.fy);
-    if (!fy) errors.push({ col: COL.fy, message: 'Primary FY is required' });
-    else if (!FY_PATTERN.test(fy)) errors.push({ col: COL.fy, message: 'Primary FY must look like FY25-26' });
+    const forecastDateResult = parseDate(first.value(COL.forecastDate));
+    const forecastDate = 'iso' in forecastDateResult ? forecastDateResult.iso : '';
+    if ('error' in forecastDateResult) first.error(COL.forecastDate, forecastDateResult.error);
 
-    // Status (optional)
-    const statusRaw = get(COL.status);
     let status: ForecastStatus = 'forecast_projected';
+    const statusRaw = first.get(COL.status);
     if (statusRaw) {
       const resolved = STATUS_BY_INPUT[statusRaw.toLowerCase()];
-      if (!resolved) errors.push({ col: COL.status, message: `Unknown status "${statusRaw}"` });
+      if (!resolved) first.error(COL.status, `Unknown status "${statusRaw}"`);
       else status = resolved;
     }
 
-    // Quarter amounts
-    const qCols: number[] = [COL.q1, COL.q2, COL.q3, COL.q4];
-    const qVals: number[] = [0, 0, 0, 0];
-    qCols.forEach((col, i) => {
-      const res = parseAmount(row.getCell(col).value);
-      if ('error' in res) errors.push({ col, message: res.error });
-      else qVals[i] = res.num;
+    // Milestones, one per row — the form needs a recognition month, a
+    // realization month and a positive amount on each.
+    const realizationRule = realizationRuleOf(customer, plant);
+    const entries = group.map((row: CheckedRow) => {
+      const recognition = parseDate(row.value(COL.recognitionMonth));
+      if ('error' in recognition) {
+        row.error(COL.recognitionMonth, recognition.error === 'Date is required' ? 'Recognition Month is required' : recognition.error);
+      }
+      let realizationDate = '';
+      if (row.get(COL.realizationMonth)) {
+        const realization = parseDate(row.value(COL.realizationMonth));
+        if ('error' in realization) row.error(COL.realizationMonth, realization.error);
+        else if ('iso' in recognition && realization.iso.slice(0, 7) < recognition.iso.slice(0, 7)) {
+          row.error(COL.realizationMonth, 'Realization Month cannot be before the Recognition Month');
+        } else realizationDate = realization.iso.slice(0, 8) + '01';
+      } else if ('iso' in recognition) {
+        if (realizationRule === undefined) {
+          row.error(COL.realizationMonth, 'Realization Month is required: no credit period is set for this site or customer');
+        } else {
+          realizationDate = defaultRealizationDate(recognition.iso, realizationRule).slice(0, 8) + '01';
+        }
+      }
+      const amountResult = parseAmount(row.value(COL.amount));
+      let amount = 0;
+      if ('error' in amountResult) row.error(COL.amount, amountResult.error);
+      else if (amountResult.num <= 0) row.error(COL.amount, 'Milestone Amount must be greater than 0');
+      else amount = amountResult.num;
+      return {
+        recognitionDate: 'iso' in recognition ? recognitionDateOf(recognition.iso) : '',
+        realizationDate,
+        amount,
+      };
     });
-    const total = qVals.reduce((s, n) => s + n, 0);
-    if (errors.every((e) => !qCols.includes(e.col)) && total <= 0) {
-      errors.push({ col: COL.q1, message: 'At least one quarter amount must be greater than 0' });
-    }
 
-    if (errors.length > 0) {
-      failed.push({ values, errors });
+    const failures = groupFailures(group, COL.title);
+    if (failures.length) {
+      result.failed.push(...failures);
       return;
     }
 
-    valid.push({
-      rowNumber,
+    const total = Math.round(entries.reduce((sum, entry) => sum + entry.amount, 0) * 100) / 100;
+    result.valid.push({
+      rows: group,
       payload: {
         entityId: entity!._id,
         customerId: customer!._id,
         plantId: plant!._id,
+        title,
         description,
-        fy,
+        forecastDate,
         status,
-        distributions: [{ fy, q1: qVals[0], q2: qVals[1], q3: qVals[2], q4: qVals[3], total }],
-        notes: get(COL.notes) || undefined,
+        revenueEntries: entries,
+        notes: first.get(COL.notes) || undefined,
         projection: total,
       },
     });
   });
 
-  return { valid, failed, totalDataRows };
-}
-
-/**
- * Rebuild a template row (with the server's rejection comment) from a payload
- * that passed client validation but was rejected by the API during upload.
- */
-export function payloadToFailedRow(
-  payload: CreateForecastPayload,
-  ref: ForecastRefData,
-  message: string
-): FailedRow {
-  const entity = ref.entities.find((e) => e._id === payload.entityId);
-  const customer = ref.customers.find((c) => c._id === payload.customerId);
-  const plant = ref.plants.find((p) => p._id === payload.plantId);
-  const d = payload.distributions[0];
-  return {
-    values: [
-      entity?.entityCode ?? '',
-      customer?.code ?? '',
-      plant?.plantCode ?? '',
-      payload.description,
-      payload.fy,
-      payload.status ? STATUS_LABELS[payload.status] : '',
-      d?.q1 ?? 0, d?.q2 ?? 0, d?.q3 ?? 0, d?.q4 ?? 0,
-      payload.notes ?? '',
-    ],
-    errors: [{ col: COL.description, message }],
-  };
+  return result;
 }
 
 // ── 3. Error workbook — same shell as the template, plus the failed rows ─────────
@@ -418,7 +303,7 @@ export const buildErrorWorkbook = (ref: ForecastRefData, failed: FailedRow[]): P
 // ── 4. Export current records ───────────────────────────────────────────────────
 
 const EXPORT_HEADERS = [
-  'Forecast ID', 'Entity', 'Customer', 'Site', 'Description', 'Primary FY',
+  'Forecast ID', 'Entity', 'Customer', 'Site', 'Forecast Title', 'Description', 'Forecast Date', 'FY',
   'Status', 'Currency', 'Total Value', 'Signed Value', 'Projected Value',
   'Distributions', 'Owner', 'Created',
 ];
@@ -429,7 +314,7 @@ export async function exportForecasts(forecasts: Forecast[]): Promise<Blob> {
   wb.creator = 'Vegam Revenue Management';
   const ws = wb.addWorksheet('Forecasts');
   ws.columns = [
-    { width: 16 }, { width: 18 }, { width: 24 }, { width: 22 }, { width: 40 }, { width: 12 },
+    { width: 16 }, { width: 18 }, { width: 24 }, { width: 22 }, { width: 32 }, { width: 40 }, { width: 14 }, { width: 12 },
     { width: 22 }, { width: 10 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 30 },
     { width: 18 }, { width: 12 },
   ];
@@ -441,13 +326,15 @@ export async function exportForecasts(forecasts: Forecast[]): Promise<Blob> {
 
   forecasts.forEach((f) => {
     const projected = f.projectedValue ?? Math.max(f.totalValue - (f.signedValue || 0), 0);
-    const dist = (f.distributions || []).map((d) => `${d.fy}: ${d.total.toLocaleString()}`).join(' | ');
+    const dist = (f.distributions || []).map((d) => `${d.fy}: ${d.total.toLocaleString(undefined, AMOUNT_FORMAT)}`).join(' | ');
     ws.addRow([
       f.forecastId,
       name(f.entityId, 'name'),
       name(f.customerId, 'name'),
       name(f.plantId, 'plantName'),
+      f.title ?? '',
       f.description,
+      f.forecastDate ? new Date(f.forecastDate).toISOString().slice(0, 10) : '',
       f.fy,
       STATUS_LABELS[f.status] ?? f.status,
       f.currency,

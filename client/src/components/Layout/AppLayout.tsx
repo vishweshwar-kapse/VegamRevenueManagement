@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Layout, Menu, Avatar, Dropdown, Typography, Badge, Tag, Drawer, Grid } from 'antd';
+import { Layout, Menu, Avatar, Dropdown, Typography, Tag, Drawer, Grid, Result, Button } from 'antd';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   DashboardOutlined,
@@ -9,18 +9,20 @@ import {
   FileDoneOutlined,
   DollarOutlined,
   LineChartOutlined,
+  WalletOutlined,
   FolderOpenOutlined,
   UploadOutlined,
   BarChartOutlined,
+  HistoryOutlined,
   SettingOutlined,
   UserOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  BellOutlined,
 } from '@ant-design/icons';
 import { useAuthStore } from '@/store/authStore';
 import { UserRole } from '@/types';
+import { PAGE_ROLES, canOpen } from '@/constants/pageAccess';
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -35,17 +37,19 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { key: 'dashboard',   icon: <DashboardOutlined />,             label: 'Dashboard',        path: '/dashboard',   roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
-  { key: 'forecast',    icon: <FundProjectionScreenOutlined />,  label: 'Forecast',         path: '/forecast',    roles: ['finance_admin', 'account_manager', 'project_manager', 'am_pm'] },
-  { key: 'sow',         icon: <FileTextOutlined />,              label: 'SOW',              path: '/sow',         roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
-  { key: 'po',          icon: <ShoppingCartOutlined />,          label: 'Purchase Orders',  path: '/po',          roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
-  { key: 'invoices',    icon: <FileDoneOutlined />,              label: 'Invoices',         path: '/invoices',    roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
-  { key: 'payments',    icon: <DollarOutlined />,                label: 'Payments',         path: '/payments',    roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager'] },
-  { key: 'cashflow',    icon: <LineChartOutlined />,             label: 'Cashflow & Runway',path: '/cashflow',    roles: ['finance_admin', 'management'] },
-  { key: 'repository',  icon: <FolderOpenOutlined />,            label: 'Repository',       path: '/repository',  roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
-  { key: 'reports',     icon: <BarChartOutlined />,              label: 'Reports',          path: '/reports',     roles: ['finance_admin', 'management', 'am_pm', 'account_manager', 'project_manager', 'read_only_pm'] },
-  { key: 'bulk-upload', icon: <UploadOutlined />,                label: 'Bulk Upload',      path: '/bulk-upload', roles: ['finance_admin'] },
-  { key: 'admin',       icon: <SettingOutlined />,               label: 'Administration',   path: '/admin',       roles: ['finance_admin'] },
+  { key: 'dashboard',   icon: <DashboardOutlined />,             label: 'Dashboard',        path: '/dashboard',   roles: PAGE_ROLES['/dashboard'] },
+  { key: 'forecast',    icon: <FundProjectionScreenOutlined />,  label: 'Forecast',         path: '/forecast',    roles: PAGE_ROLES['/forecast'] },
+  { key: 'sow',         icon: <FileTextOutlined />,              label: 'SoW',              path: '/sow',         roles: PAGE_ROLES['/sow'] },
+  { key: 'po',          icon: <ShoppingCartOutlined />,          label: 'Purchase Orders',  path: '/po',          roles: PAGE_ROLES['/po'] },
+  { key: 'invoices',    icon: <FileDoneOutlined />,              label: 'Invoices',         path: '/invoices',    roles: PAGE_ROLES['/invoices'] },
+  { key: 'payments',    icon: <DollarOutlined />,                label: 'Receipts - Attention',       path: '/payments',    roles: PAGE_ROLES['/payments'] },
+  { key: 'expenditure', icon: <WalletOutlined />,                label: 'Expenditure',      path: '/expenditure', roles: PAGE_ROLES['/expenditure'] },
+  { key: 'cashflow',    icon: <LineChartOutlined />,             label: 'Cashflow & Runway',path: '/cashflow',    roles: PAGE_ROLES['/cashflow'] },
+  { key: 'repository',  icon: <FolderOpenOutlined />,            label: 'Repository',       path: '/repository',  roles: PAGE_ROLES['/repository'] },
+  { key: 'reports',     icon: <BarChartOutlined />,              label: 'Reports',          path: '/reports',     roles: PAGE_ROLES['/reports'] },
+  { key: 'activity-log', icon: <HistoryOutlined />,             label: 'Activity Log',     path: '/activity-log', roles: PAGE_ROLES['/activity-log'] },
+  { key: 'bulk-upload', icon: <UploadOutlined />,                label: 'Bulk Upload',      path: '/bulk-upload', roles: PAGE_ROLES['/bulk-upload'] },
+  { key: 'admin',       icon: <SettingOutlined />,               label: 'Administration',   path: '/admin',       roles: PAGE_ROLES['/admin'] },
 ];
 
 const ROLE_LABELS: Record<UserRole, { text: string; color: string }> = {
@@ -197,25 +201,16 @@ export default function AppLayout() {
           }}
         >
           {/* Left: hamburger */}
-          <div
+          <Button
+            type="text"
+            aria-label={isMobile || collapsed ? 'Open menu' : 'Collapse menu'}
             onClick={() => isMobile ? setDrawerOpen(true) : setCollapsed(!collapsed)}
-            style={{ cursor: 'pointer', fontSize: 18, color: '#595959', display: 'flex', alignItems: 'center' }}
-          >
-            {isMobile
-              ? <MenuUnfoldOutlined />
-              : collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />
-            }
-          </div>
+            style={{ fontSize: 18, color: '#595959' }}
+            icon={isMobile || collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+          />
 
-          {/* Right: bell + user */}
+          {/* Right: user */}
           <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 12 : 20 }}>
-            <Badge count={5} size="small">
-              <BellOutlined style={{ fontSize: 18, color: '#595959', cursor: 'pointer' }} />
-            </Badge>
-
-            {!isMobile && (
-              <div style={{ width: 1, height: 24, background: '#f0f0f0' }} />
-            )}
 
             <Dropdown menu={{ items: userDropdownItems }} placement="bottomRight" trigger={['click']}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -253,7 +248,16 @@ export default function AppLayout() {
             minHeight: 'calc(100vh - 56px)',
           }}
         >
-          <Outlet />
+          {canOpen(location.pathname, user?.role) ? (
+            <Outlet />
+          ) : (
+            <Result
+              status="403"
+              title="No access"
+              subTitle="Your role does not include this page."
+              extra={<Button type="primary" onClick={() => navigate('/dashboard')}>Back to dashboard</Button>}
+            />
+          )}
         </Content>
       </Layout>
     </Layout>

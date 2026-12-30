@@ -19,6 +19,7 @@ export interface CreateCustomerPayload {
   pan?: string;
   defaultCurrency: string;
   defaultCreditPeriodDays: number;
+  realizationRule?: { monthsAfter: number; dayOfMonth: number } | null;
   hqCountry?: string;
   hqCity?: string;
   notes?: string;

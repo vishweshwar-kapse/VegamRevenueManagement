@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import {
   Drawer, Button, Typography, Tree, Spin, Alert, message, Tag, Empty,
 } from 'antd';
@@ -9,6 +10,7 @@ import { usersApi } from '@/api/users';
 import { customersApi } from '@/api/customers';
 import { customerPlantsApi } from '@/api/customerPlants';
 import { User, Customer, CustomerPlant, FORECAST_ROLES } from '@/types';
+import { useFormDrawerWidth } from '@/hooks/useFormDrawerWidth';
 
 const { Text } = Typography;
 
@@ -19,6 +21,8 @@ interface Props {
 }
 
 export default function UserAssignmentDrawer({ open, user, onClose }: Props) {
+  const drawerWidth = useFormDrawerWidth();
+  const { markDirty, confirmClose } = useUnsavedChanges(open, user?._id);
   const qc = useQueryClient();
   const [checkedSites, setCheckedSites] = useState<string[]>([]);
 
@@ -133,13 +137,13 @@ export default function UserAssignmentDrawer({ open, user, onClose }: Props) {
         </div>
       }
       open={open}
-      onClose={onClose}
+      onClose={() => confirmClose(onClose)}
       maskClosable={false}
-      width={520}
+      width={drawerWidth}
       destroyOnClose
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={() => confirmClose(onClose)}>Cancel</Button>
           <Button
             type="primary"
             loading={mutation.isPending}
@@ -180,6 +184,7 @@ export default function UserAssignmentDrawer({ open, user, onClose }: Props) {
             checkedKeys={checkedSites}
             onCheck={(checked) => {
               const keys = Array.isArray(checked) ? checked : checked.checked;
+              markDirty();
               setCheckedSites(
                 (keys as string[]).filter((k) => !String(k).startsWith('customer-'))
               );

@@ -1,10 +1,11 @@
 import { useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
-  Card, Table, Button, Tag, Typography, Space, Popconfirm,
-  Tooltip, message, Grid, Empty,
+  Card, Table, Button, Tag, Typography, Space, Tooltip, message, Grid, Empty,
 } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, StarFilled } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, StarFilled } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import ActiveToggleButton from '@/components/ActiveToggleButton';
 import { entitiesApi } from '@/api/entities';
 import { Entity } from '@/types';
 import EntityFormDrawer from './EntityFormDrawer';
@@ -20,7 +21,7 @@ export default function EntityListPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedEntity, setSelectedEntity] = useState<Entity | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['entities'],
     queryFn: () => entitiesApi.list(),
   });
@@ -30,10 +31,10 @@ export default function EntityListPage() {
   const deactivateMutation = useMutation({
     mutationFn: (id: string) => entitiesApi.deactivate(id),
     onSuccess: () => {
-      message.success('Entity removed');
+      message.success('Entity deactivated');
       qc.invalidateQueries({ queryKey: ['entities'] });
     },
-    onError: () => message.error('Failed to remove entity'),
+    onError: (err: any) => message.error(err?.response?.data?.message || 'Failed to deactivate entity'),
   });
 
   const openCreate = () => {
@@ -108,21 +109,19 @@ export default function EntityListPage() {
           <Tooltip title="Edit">
             <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
           </Tooltip>
-          <Tooltip title="Remove">
-            <Popconfirm
-              title="Remove this entity?"
-              description="Existing forecasts linked to this entity will not be affected."
-              onConfirm={() => deactivateMutation.mutate(r._id)}
-              okText="Remove"
-              okButtonProps={{ danger: true }}
-            >
-              <Button size="small" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
-          </Tooltip>
+          <ActiveToggleButton
+            active
+            noun="entity"
+            description="Existing forecasts linked to this entity will not be affected."
+            onConfirm={() => deactivateMutation.mutate(r._id)}
+          />
         </Space>
       ),
     },
   ];
+
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="entities" onRetry={() => refetch()} />;
 
   return (
     <div>
@@ -134,7 +133,7 @@ export default function EntityListPage() {
           </Text>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          {!isMobile && 'Add Entity'}
+          {isMobile ? 'New' : 'New Entity'}
         </Button>
       </div>
 
@@ -145,7 +144,7 @@ export default function EntityListPage() {
             image={Empty.PRESENTED_IMAGE_SIMPLE}
           >
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-              Add Your First Entity
+              New Entity
             </Button>
           </Empty>
         </Card>

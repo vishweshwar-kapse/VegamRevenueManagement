@@ -9,10 +9,20 @@ export type ExpenseCategory =
   | 'miscellaneous'
   | 'other';
 
+/**
+ * One entry in a month's expenditure. Additions are positive and reductions
+ * negative; the month's total is their sum and can never go below zero.
+ */
 export interface IExpenseLineItem {
   category: ExpenseCategory;
   description?: string;
   amount: number;
+  recordedBy?: mongoose.Types.ObjectId;
+  recordedAt?: Date;
+  /** As typed in, when entered in another currency than the month's: `amount` is the converted figure. */
+  enteredAmount?: number;
+  enteredCurrency?: string;
+  rate?: number;
 }
 
 /**
@@ -45,7 +55,12 @@ const ExpenseLineItemSchema = new Schema<IExpenseLineItem>(
       required: true,
     },
     description: { type: String },
-    amount: { type: Number, required: true, min: 0 },
+    amount: { type: Number, required: true },
+    recordedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    recordedAt: { type: Date },
+    enteredAmount: { type: Number },
+    enteredCurrency: { type: String },
+    rate: { type: Number },
   },
   { _id: false }
 );
@@ -84,7 +99,7 @@ const ExpenseSchema = new Schema<IExpense>(
 
 // Compute totalAmount and monthYear before save
 ExpenseSchema.pre('save', function (next) {
-  this.totalAmount = this.lineItems.reduce((sum, item) => sum + item.amount, 0);
+  this.totalAmount = Math.round(this.lineItems.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
   const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const yearShort = String(this.year).slice(-2);
   this.monthYear = `${monthNames[this.month - 1]}-${yearShort}`;

@@ -15,12 +15,8 @@ import mongoose from 'mongoose';
 import SOW from '../models/SOW';
 import Forecast from '../models/Forecast';
 import PO from '../models/PO';
+import { recordStatusChange } from './statusActivity';
 
-/** Statuses a SOW can be driven INTO by PO acceptance. */
-const ACCEPTED = 'accepted';
-const PARTIALLY_ACCEPTED = 'partially_accepted';
-/** Terminal statuses the cascade must never overwrite. */
-const TERMINAL_SOW_STATUSES = ['closed', 'archived'];
 
 function toObjectId(id: mongoose.Types.ObjectId | string): mongoose.Types.ObjectId {
   return typeof id === 'string' ? new mongoose.Types.ObjectId(id) : id;
@@ -63,19 +59,20 @@ export async function recomputeSignedState(
     sow.signedValue = signed;
     sow.linkedPOIds = pos.map((p) => p._id as mongoose.Types.ObjectId);
 
-    const total = sow.totalValue || 0;
-    if (!TERMINAL_SOW_STATUSES.includes(sow.status)) {
-      if (total > 0 && signed >= total) {
-        sow.status = ACCEPTED;
-      } else if (signed > 0) {
-        sow.status = PARTIALLY_ACCEPTED;
-      } else {
-        // No PO coverage left — fall back to a pre-acceptance state.
-        sow.status = sow.forecastId ? 'linked' : 'draft';
-      }
-    }
+    // Any PO coverage means the customer has signed. Losing it leaves the status
+    // alone, since the SOW may also have been marked Signed by hand.
+    const previousStatus = sow.status;
+    if (signed > 0 && sow.status !== 'cancelled') sow.status = 'signed';
 
     await sow.save();
+    await recordStatusChange({
+      entityType: 'sow',
+      entity: sow,
+      previousStatus,
+      changedBy: userId,
+      source: 'system',
+      remarks: 'Status recalculated from linked PO allocations',
+    });
     if (sow.forecastId) affectedForecastIds.add(String(sow.forecastId));
   }
 

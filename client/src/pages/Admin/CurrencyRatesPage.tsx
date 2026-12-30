@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import QueryError from '@/components/QueryError';
 import {
   Card, Table, Button, Typography, Space, InputNumber, Select, Popover,
   Popconfirm, Tooltip, Tag, message, Grid, Empty, Input,
@@ -90,12 +91,22 @@ export default function CurrencyRatesPage() {
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [rows, setRows] = useState<RateRow[]>([]);
   const [dirty, setDirty] = useState(false);
+  // Unsaved rates: the browser asks before the tab is closed or reloaded.
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
   const [addCurOpen, setAddCurOpen] = useState(false);
   const [manageCurOpen, setManageCurOpen] = useState(false);
   const [pendingCur, setPendingCur] = useState<string | undefined>();
   const [currencyDrafts, setCurrencyDrafts] = useState<Record<string, string>>({});
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['currency-rates'],
     queryFn: () => currencyRatesApi.get(),
   });
@@ -249,7 +260,7 @@ export default function CurrencyRatesPage() {
       }))
     );
     setDirty(true);
-    message.success(`Currency updated to ${normalized}`);
+    message.success(`Currency renamed to ${normalized} — press Save to keep this change`);
   };
 
   const removeCurrency = (cur: string) => {
@@ -284,7 +295,7 @@ export default function CurrencyRatesPage() {
       return next;
     });
     setDirty(true);
-    message.success(`Currency ${cur} removed`);
+    message.success(`Currency ${cur} deleted — press Save to keep this change`);
   };
 
   const monthTables = useMemo(() => {
@@ -297,7 +308,7 @@ export default function CurrencyRatesPage() {
 
       const columns: any[] = [
         {
-          title: <Text strong>Currency</Text>,
+          title: <Text strong>1 unit of</Text>,
           dataIndex: 'toCur',
           key: 'toCur',
           width: 130,
@@ -310,7 +321,9 @@ export default function CurrencyRatesPage() {
           width: 140,
           render: (_: unknown, record: { toCur: string }) => {
             const isDiagonal = fromCur === record.toCur;
+            // Each cell is how many column-currency units one row-currency unit is worth.
             return (
+              <Tooltip title={isDiagonal ? undefined : `1 ${record.toCur} = this many ${fromCur}`}>
               <InputNumber
                 value={getCellValue(rows[rowIndex].rates, fromCur, record.toCur) ?? null}
                 onChange={(value) => updateCell(
@@ -323,7 +336,9 @@ export default function CurrencyRatesPage() {
                 step={0.01}
                 controls={false}
                 style={{ width: '100%' }}
+                aria-label={`1 ${record.toCur} in ${fromCur}`}
               />
+              </Tooltip>
             );
           },
         })),
@@ -341,14 +356,14 @@ export default function CurrencyRatesPage() {
           }
           extra={
             canEdit && (
-              <Tooltip title="Remove month">
+              <Tooltip title="Delete month">
                 <Popconfirm
-                  title="Remove this month?"
+                  title="Delete this month?"
                   onConfirm={() => removeRow(rowIndex)}
-                  okText="Remove"
+                  okText="Delete"
                   okButtonProps={{ danger: true }}
                 >
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                  <Button size="small" danger icon={<DeleteOutlined />} />
                 </Popconfirm>
               </Tooltip>
             )
@@ -405,10 +420,10 @@ export default function CurrencyRatesPage() {
             Save
           </Button>
           <Popconfirm
-            title={`Remove ${cur}?`}
+            title={`Delete ${cur}?`}
             description="This will delete all values for this currency from every month."
             onConfirm={() => removeCurrency(cur)}
-            okText="Remove"
+            okText="Delete"
             okButtonProps={{ danger: true }}
           >
             <Button size="small" danger icon={<DeleteOutlined />} />
@@ -417,6 +432,9 @@ export default function CurrencyRatesPage() {
       ))}
     </Space>
   );
+
+  // Nothing could be loaded: show the error alone, so it never reads as "no data".
+  if (isError && !data) return <QueryError what="currency rates" onRetry={() => refetch()} />;
 
   return (
     <div>
@@ -457,7 +475,13 @@ export default function CurrencyRatesPage() {
                 description="No months added yet"
               />
             ) : (
-              monthTables
+              <>
+                <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+                  Each row is one unit of that currency; each cell is what it is worth in the column's currency.
+                  For example, the INR cell in the USD row is how many INR one USD buys.
+                </Text>
+                {monthTables}
+              </>
             )}
           </div>
         )}
