@@ -44,13 +44,8 @@ export default function CashflowOutlookCard({ currency, isMobile }: Props) {
     }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
-          <Text strong style={{ fontSize: isMobile ? 13 : 15, color: '#08979c' }}>Cashflow Outlook</Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {isPast
-              ? 'Actual receipts, by received date'
-              : 'Received amounts by received date, the rest by expected realization date'}
-            {' · '}All amounts in {currency}
-          </Text>
+          <Text strong style={{ fontSize: isMobile ? 13 : 15, color: '#08979c' }}>Cash Inflow</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>All amounts in {currency}</Text>
         </div>
         <Space size={8} wrap>
           <Segmented
@@ -73,7 +68,7 @@ export default function CashflowOutlookCard({ currency, isMobile }: Props) {
       </div>
 
       {isError && !cashflow ? (
-        <QueryError what="the cashflow outlook" onRetry={() => refetch()} />
+        <QueryError what="the cash inflow" onRetry={() => refetch()} />
       ) : isLoading || !cashflow ? (
         <Skeleton active paragraph={{ rows: 2 }} />
       ) : (
