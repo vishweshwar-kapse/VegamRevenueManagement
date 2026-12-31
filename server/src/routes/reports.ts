@@ -13,6 +13,8 @@
  *     Cash received against invoices, by fiscal quarter of the received date.
  *     Receipts recorded without a date cannot be placed in an FY: they are
  *     counted in `undatedCount` and left out of the figures.
+ *     Optional `poFy=same`: only receipts on a PO whose PO date is in the same FY
+ *     (the dashboard's Revenue Realized); the others are counted in `otherFyPOCount`.
  *
  * The site of an amount is the site of the SoW it belongs to (a PO's or an
  * invoice's own site is optional), else the PO's / invoice's site.
@@ -180,6 +182,7 @@ const validators = [
   query('sites').optional().isString()
     .custom((value: string) => value.split(',').every((id) => id === NO_SITE || mongoose.isValidObjectId(id)))
     .withMessage('Sites must be site ids'),
+  query('poFy').optional().isIn(['same', 'any']).withMessage('poFy must be same or any'),
 ];
 
 /** The site filter from the query, or undefined for all sites. */
@@ -280,6 +283,8 @@ router.get('/receipts-by-customer', validators, async (req: AuthRequest, res: Re
     const siteFilter = await siteScope(req);
     const report = new ReportBuilder(siteFilterOf(req));
     let undatedCount = 0;
+    const samePOFy = req.query.poFy === 'same';
+    let otherFyPOCount = 0;
 
     const invoices = await Invoice.find({
       isActive: true,
@@ -288,6 +293,12 @@ router.get('/receipts-by-customer', validators, async (req: AuthRequest, res: Re
     }).lean();
     const { siteOfSOW } = await loadSOWDetails([...new Set(invoices.flatMap((invoice) =>
       (invoice.lineItems || []).flatMap((line) => (line.milestoneAllocations || []).map((m) => String(m.sowId)))))]);
+    // PO dates, when only receipts on POs of the same FY are reported.
+    const poIds = samePOFy
+      ? [...new Set(invoices.flatMap((invoice) => (invoice.lineItems || []).map((line) => String(line.poId))))]
+      : [];
+    const poDates = poIds.length ? await PO.find({ _id: { $in: poIds } }).select('poDate').lean() : [];
+    const poDateOf = new Map(poDates.map((po) => [String(po._id), po.poDate]));
 
     for (const invoice of invoices) {
       for (const line of invoice.lineItems || []) {
@@ -296,12 +307,15 @@ router.get('/receipts-by-customer', validators, async (req: AuthRequest, res: Re
           if ((Number(line.receivedAmount) || 0) > 0) undatedCount += 1;
           continue;
         }
+        const poDate = poDateOf.get(String(line.poId));
+        const poInFy = !samePOFy || (!!poDate && fiscalYearOf(new Date(poDate)) === fy);
         for (const m of line.milestoneAllocations) {
           // Each receipt in the quarter it came in.
           for (const receipt of receiptsOf(m)) {
             if (!receipt.date) { undatedCount += 1; continue; }
             const date = receipt.date;
             if (fiscalYearOf(date) !== fy) continue;
+            if (!poInFy) { otherFyPOCount += 1; continue; }
             const siteId = siteOfSOW.get(String(m.sowId)) || (invoice.plantId ? String(invoice.plantId) : undefined);
             report.add(
               String(invoice.customerId), siteId, fiscalQuarterOf(date) as Quarter,
@@ -320,6 +334,7 @@ router.get('/receipts-by-customer', validators, async (req: AuthRequest, res: Re
         currencies: fx.currencies,
         conversion: fx.report(),
         undatedCount,
+        ...(samePOFy ? { otherFyPOCount } : {}),
         ...(await report.finish(false)),
       },
     });

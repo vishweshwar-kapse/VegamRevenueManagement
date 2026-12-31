@@ -314,11 +314,19 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
     }
 
     // ── Tile 5 · Revenue Realized ─────────────────────────────────────────────
-    // Receipts whose received date is in the FY, each converted at the rate of the
-    // month it came in (the same basis as the Receipts report). Receipts without a
-    // date (older invoices) are left out and counted in undatedReceipts.
+    // Receipts whose received date is in the FY, on a PO whose PO date is also in
+    // the FY, each converted at the rate of the month it came in. Receipts without a
+    // date (older invoices) are left out and counted in undatedReceipts; receipts in
+    // the FY on a PO dated in another FY are counted in otherFyPOReceipts.
+    const invoicePOIds = new Set<string>();
+    for (const inv of invoices) for (const line of inv.lineItems || []) if (line.poId) invoicePOIds.add(String(line.poId));
+    const invoicePODates = invoicePOIds.size
+      ? await PO.find({ _id: { $in: [...invoicePOIds] } }).select('poDate').lean()
+      : [];
+    const poDateOf = new Map(invoicePODates.map((po) => [String(po._id), po.poDate]));
     let revenueRealized = 0;
     let undatedReceiptCount = 0;
+    let otherFyPOReceiptCount = 0;
     const realizedInvoiceIds = new Set<string>();
     for (const inv of invoices) {
       for (const line of inv.lineItems || []) {
@@ -326,10 +334,12 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
           if ((Number(line.receivedAmount) || 0) > 0) undatedReceiptCount += 1;
           continue;
         }
+        const poInFy = inFy(poDateOf.get(String(line.poId)));
         for (const m of line.milestoneAllocations) {
           for (const receipt of receiptsOf(m)) {
             if (!receipt.date) { undatedReceiptCount += 1; continue; }
             if (!inFy(receipt.date)) continue;
+            if (!poInFy) { otherFyPOReceiptCount += 1; continue; }
             revenueRealized += fx.convert(receipt.amount, inv.currency, monthKeyOf(receipt.date));
             realizedInvoiceIds.add(String(inv._id));
           }
@@ -552,6 +562,7 @@ router.get('/summary', async (req: AuthRequest, res: Response, next: NextFunctio
           overdueInvoices: overdueInvoices.length,
           realizedInvoices: realizedInvoiceIds.size,
           undatedReceipts: undatedReceiptCount,
+          otherFyPOReceipts: otherFyPOReceiptCount,
         },
         openSOWs,
         openPOs,

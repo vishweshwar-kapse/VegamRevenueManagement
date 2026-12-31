@@ -221,9 +221,9 @@ export default function DashboardPage() {
                 <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>{countLabel(counts?.overdueInvoices, 'invoice')}</div>
                 {overdueOtherFyNote}
               </Card>
-              <Card className="kpi-card" size="small" {...tileLink('/reports?tab=receipts')}
+              <Card className="kpi-card" size="small" {...tileLink('/reports?tab=receipts&po=same')}
                 styles={{ body: { padding: isMobile ? '10px 12px' : '14px 16px' } }}>
-                <TileTitle title="Revenue Realized" tip="Amounts received whose received date falls in this FY, each converted at the rate of the month it was received. Receipts without a received date are left out." />
+                <TileTitle title="Revenue Realized" tip="Amounts received whose received date falls in this FY, on a PO whose PO date also falls in this FY, each converted at the rate of the month it was received. Receipts on a PO dated in another FY, and receipts without a received date, are left out." />
                 <div style={{ fontSize: isMobile ? 16 : 20, fontWeight: 700, color: '#52c41a' }}>
                   {currency} {fmtWhole(summary?.revenueRealized || 0)}
                 </div>
@@ -231,6 +231,11 @@ export default function DashboardPage() {
                 {(counts?.undatedReceipts || 0) > 0 && (
                   <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>
                     {countLabel(counts?.undatedReceipts, 'receipt')} without a received date not included
+                  </div>
+                )}
+                {(counts?.otherFyPOReceipts || 0) > 0 && (
+                  <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2 }}>
+                    {countLabel(counts?.otherFyPOReceipts, 'receipt')} on a PO from another FY not included
                   </div>
                 )}
               </Card>

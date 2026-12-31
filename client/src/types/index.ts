@@ -363,6 +363,7 @@ export interface DashboardSummary {
     overdueInvoices: number;
     realizedInvoices: number;
     undatedReceipts?: number;  // receipts without a received date, left out of Revenue Realized
+    otherFyPOReceipts?: number; // receipts in the FY on a PO dated in another FY, left out of Revenue Realized
   };
   openSOWs: number;
   openPOs: number;
@@ -826,4 +827,5 @@ export interface CustomerReport {
   rows: CustomerReportRow[];
   totals: CustomerReportAmounts;
   undatedCount?: number;  // receipts report: receipts without a date, left out
+  otherFyPOCount?: number; // receipts report, POs of the same FY only: receipts on a PO from another FY, left out
 }

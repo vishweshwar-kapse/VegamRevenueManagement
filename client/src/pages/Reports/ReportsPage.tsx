@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import QueryError from '@/components/QueryError';
 import { useSearchParams } from 'react-router-dom';
-import { Alert, Button, Card, Select, Space, Table, Tabs, Typography, message } from 'antd';
+import { Alert, Button, Card, Segmented, Select, Space, Table, Tabs, Tooltip, Typography, message } from 'antd';
 import { BarChartOutlined, DownloadOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { reportsApi } from '@/api/reports';
@@ -40,7 +40,7 @@ const REPORTS: Record<ReportKind, {
   description: string;
   countLabel: string;
   totalLabel: string;
-  fetch: (fy: string, currency?: string, sites?: string[]) => ReturnType<typeof reportsApi.revenueByCustomer>;
+  fetch: (fy: string, currency?: string, sites?: string[], samePOFy?: boolean) => ReturnType<typeof reportsApi.revenueByCustomer>;
 }> = {
   revenue: {
     tab: 'Revenue by Customer',
@@ -61,9 +61,16 @@ const REPORTS: Record<ReportKind, {
   },
 };
 
-function CustomerReportView({ kind }: { kind: ReportKind }) {
+function CustomerReportView({ kind, samePOFyAtStart = false }: { kind: ReportKind; samePOFyAtStart?: boolean }) {
   const config = REPORTS[kind];
   const [fy, setFy] = useState(CURRENT_FY);
+  // Receipts report: all receipts, or only those on a PO dated in the same FY
+  // (the dashboard's Revenue Realized, whose tile opens the report that way).
+  const offersPOFy = kind === 'receipts';
+  const [samePOFy, setSamePOFy] = useState(offersPOFy && samePOFyAtStart);
+  const description = samePOFy
+    ? 'Cash received against invoices on POs dated in the same FY, by quarter of the received date (as Revenue Realized on the dashboard).'
+    : config.description;
   // Shares the dashboard's display currency choice.
   const [displayCurrency, setDisplayCurrency] = useState<string | undefined>(
     () => localStorage.getItem('dashboard-currency') || undefined,
@@ -103,8 +110,8 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
   })();
 
   const { data, isLoading, isError, refetch, isPlaceholderData } = useQuery({
-    queryKey: ['reports', kind, fy, displayCurrency, siteFilter],
-    queryFn: () => config.fetch(fy, displayCurrency, siteFilter),
+    queryKey: ['reports', kind, fy, displayCurrency, siteFilter, samePOFy],
+    queryFn: () => config.fetch(fy, displayCurrency, siteFilter, samePOFy),
     placeholderData: (previous) => previous,
   });
   const report = data?.data?.data as CustomerReport | undefined;
@@ -216,9 +223,9 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
         .filter((option) => siteFilter.includes(option.value))
         .map((option) => `${group.label} · ${option.label}`));
       ws.addRow([chosenSites.length ? `Sites: ${chosenSites.join('; ')}` : 'Sites: all']);
-      ws.addRow([config.description]);
+      ws.addRow([description]);
       for (let c = 4; c <= headers.length - 1; c += 1) ws.getColumn(c).numFmt = '#,##0.00';
-      const file = `${kind === 'revenue' ? 'revenue' : 'cash-receipts'}-by-customer-${report.fy}-${report.currency}-${today()}.xlsx`;
+      const file = `${kind === 'revenue' ? 'revenue' : samePOFy ? 'cash-receipts-same-fy-po' : 'cash-receipts'}-by-customer-${report.fy}-${report.currency}-${today()}.xlsx`;
       saveBlob(await workbookToBlob(wb), file);
     } catch {
       message.error('Failed to download the report');
@@ -245,6 +252,18 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
             options={FY_OPTIONS.map((value) => ({ value, label: value }))} />
           <Select value={currency} onChange={chooseCurrency} style={{ width: 100 }}
             options={(report?.currencies || [currency]).map((c) => ({ value: c, label: c }))} />
+          {offersPOFy && (
+            <Tooltip title="Same FY POs: only receipts on a PO whose PO date is in the chosen FY, as counted in Revenue Realized on the dashboard.">
+              <Segmented
+                value={samePOFy ? 'same' : 'all'}
+                onChange={(value) => setSamePOFy(value === 'same')}
+                options={[
+                  { value: 'all', label: 'All receipts' },
+                  { value: 'same', label: 'Same FY POs' },
+                ]}
+              />
+            </Tooltip>
+          )}
           <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>All amounts in {currency}</Text>
         </Space>
         <Space>
@@ -261,7 +280,7 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
       </Space>
 
       <Text type="secondary" style={{ display: 'block', fontSize: FONT_SIZE.sm, marginBottom: 12 }}>
-        {config.description}
+        {description}
       </Text>
 
       {isError && <QueryError what="the report" onRetry={() => refetch()} />}
@@ -277,6 +296,10 @@ function CustomerReportView({ kind }: { kind: ReportKind }) {
       {!!report?.undatedCount && (
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
           message={`${report.undatedCount} receipt${report.undatedCount === 1 ? ' has' : 's have'} no received date and ${report.undatedCount === 1 ? 'is' : 'are'} not included. Add the received date on the invoice to include ${report.undatedCount === 1 ? 'it' : 'them'}.`} />
+      )}
+      {samePOFy && !!report?.otherFyPOCount && (
+        <Alert type="info" showIcon style={{ marginBottom: 12 }}
+          message={`${report.otherFyPOCount} receipt${report.otherFyPOCount === 1 ? ' is' : 's are'} on a PO from another FY and not included. Choose All receipts to include ${report.otherFyPOCount === 1 ? 'it' : 'them'}.`} />
       )}
 
       <Table<ReportTableRow>
@@ -339,7 +362,7 @@ export default function ReportsPage() {
           items={(Object.keys(REPORTS) as ReportKind[]).map((kind) => ({
             key: kind,
             label: REPORTS[kind].tab,
-            children: <CustomerReportView kind={kind} />,
+            children: <CustomerReportView kind={kind} samePOFyAtStart={kind === requestedTab && searchParams.get('po') === 'same'} />,
           }))}
         />
       </Card>

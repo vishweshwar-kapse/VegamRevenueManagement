@@ -9,8 +9,9 @@ export const reportsApi = {
     }),
 
   /** Cash received by customer and fiscal quarter of the received date. */
-  receiptsByCustomer: (fy: string, currency?: string, sites?: string[]) =>
+  /** `samePOFy`: only receipts on a PO whose PO date is in the same FY. */
+  receiptsByCustomer: (fy: string, currency?: string, sites?: string[], samePOFy?: boolean) =>
     apiClient.get<ApiResponse<CustomerReport>>('/reports/receipts-by-customer', {
-      params: { fy, currency, sites: sites?.length ? sites.join(',') : undefined },
+      params: { fy, currency, sites: sites?.length ? sites.join(',') : undefined, poFy: samePOFy ? 'same' : undefined },
     }),
 };
