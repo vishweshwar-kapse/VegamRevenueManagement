@@ -42,3 +42,6 @@ server/uploads/
 
 # Customer invoice templates (real invoices, kept local only)
 invoice-templates/
+
+# Migration previews and backups (customer data)
+server/migration-output/
