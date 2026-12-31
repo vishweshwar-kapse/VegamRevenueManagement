@@ -736,17 +736,20 @@ export interface AttentionInvoice {
   requestedBy?: string;
 }
 
+/** One unpaid invoice in the receivables aging list. */
 export interface AgingRow {
+  _id: string;
+  invoiceNumber: string;
   customerName: string;
   customerCode?: string;
+  siteName?: string;
+  sows: { sowId?: string; title?: string }[];
+  poNumbers: string[];
   currency: string;
-  notDue: number;
-  d1to30: number;
-  d31to60: number;
-  d61to90: number;
-  d90plus: number;
-  total: number;
-  count: number;
+  payByDate?: string;
+  /** Days past the payment due date; negative while not yet due. */
+  agingDays: number;
+  outstanding: number;
 }
 
 export interface ReceiptDifference {

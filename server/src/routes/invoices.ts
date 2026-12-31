@@ -116,16 +116,6 @@ router.get(
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const round2 = (value: number) => Math.round(value * 100) / 100;
-const AGING_BUCKETS = ['notDue', 'd1to30', 'd31to60', 'd61to90', 'd90plus'] as const;
-type AgingBucket = (typeof AGING_BUCKETS)[number];
-
-const agingBucketOf = (daysPastDue: number): AgingBucket => {
-  if (daysPastDue <= 0) return 'notDue';
-  if (daysPastDue <= 30) return 'd1to30';
-  if (daysPastDue <= 60) return 'd31to60';
-  if (daysPastDue <= 90) return 'd61to90';
-  return 'd90plus';
-};
 
 router.get('/receipts-attention', async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -154,7 +144,7 @@ router.get('/receipts-attention', async (req: AuthRequest, res: Response, next: 
     const overdue: unknown[] = [];
     const partial: unknown[] = [];
     const differences: unknown[] = [];
-    const aging = new Map<string, Record<string, unknown> & Record<AgingBucket | 'total' | 'count', number>>();
+    const aging: unknown[] = [];
 
     for (const invoice of invoices) {
       const customer = invoice.customerId as unknown as { _id: unknown; name?: string; code?: string } | null;
@@ -186,17 +176,28 @@ router.get('/receipts-attention', async (req: AuthRequest, res: Response, next: 
         if (daysPastDue > 0) overdue.push(row);
         if (received > 0.005) partial.push(row);
 
-        const key = `${String(customer?._id)}:${invoice.currency}`;
-        const entry = aging.get(key) || {
+        // Receivables aging: one row per invoice, with its SoWs and PO.
+        const sows = new Map<string, { sowId?: string; title?: string }>();
+        for (const line of invoice.lineItems || []) {
+          for (const allocation of line.milestoneAllocations || []) {
+            const sow = allocation.sowId as unknown as { _id?: unknown; sowId?: string; title?: string } | null;
+            if (sow?._id) sows.set(String(sow._id), { sowId: sow.sowId, title: sow.title });
+          }
+        }
+        aging.push({
+          _id: invoice._id,
+          invoiceNumber: invoice.invoiceNumber,
           customerName: customer?.name || '—',
           customerCode: customer?.code,
+          siteName: row.siteName,
+          sows: [...sows.values()],
+          poNumbers: [...new Set((invoice.lineItems || []).map((line) => line.poNumber).filter(Boolean))],
           currency: invoice.currency,
-          notDue: 0, d1to30: 0, d31to60: 0, d61to90: 0, d90plus: 0, total: 0, count: 0,
-        };
-        entry[agingBucketOf(daysPastDue)] += outstanding;
-        entry.total += outstanding;
-        entry.count += 1;
-        aging.set(key, entry);
+          payByDate: invoice.payByDate,
+          // Days past the due date; negative while not yet due.
+          agingDays: daysPastDue,
+          outstanding,
+        });
       }
 
       // Milestones where something was received, but not the billed amount.
@@ -230,14 +231,7 @@ router.get('/receipts-attention', async (req: AuthRequest, res: Response, next: 
       }
     }
 
-    const agingRows = [...aging.values()]
-      .map((entry) => {
-        for (const bucket of [...AGING_BUCKETS, 'total'] as const) entry[bucket] = round2(entry[bucket]);
-        return entry;
-      })
-      .sort((a, b) => String(a.customerName).localeCompare(String(b.customerName)) || String(a.currency).localeCompare(String(b.currency)));
-
-    res.json({ success: true, data: { asOf: today, overdue, partial, aging: agingRows, differences } });
+    res.json({ success: true, data: { asOf: today, overdue, partial, aging, differences } });
   } catch (error) {
     next(error);
   }

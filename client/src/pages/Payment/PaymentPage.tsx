@@ -86,13 +86,23 @@ const invoiceColumns = (withReceived: boolean) => [
   },
 ];
 
-const AGING_COLUMNS: { key: keyof AgingRow; title: string }[] = [
-  { key: 'notDue', title: 'Not yet due' },
-  { key: 'd1to30', title: '1–30 days' },
-  { key: 'd31to60', title: '31–60 days' },
-  { key: 'd61to90', title: '61–90 days' },
-  { key: 'd90plus', title: 'Over 90 days' },
-];
+/** Not yet due, but due for realization within this many days: shown in blue. */
+const DUE_SOON_DAYS = 7;
+
+/** Aging days: overdue as a coloured tag, due within a week in blue, later in grey. */
+const agingDaysCell = (r: AgingRow) => {
+  const due = r.payByDate ? `Payment due ${dateText(r.payByDate)}` : 'No payment due date';
+  if (r.agingDays > 0) return <Tooltip title={due}>{daysTag(r.agingDays)}</Tooltip>;
+  const daysLeft = -r.agingDays;
+  const label = daysLeft === 0 ? 'Due today' : `Due in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+  return (
+    <Tooltip title={due}>
+      {daysLeft <= DUE_SOON_DAYS
+        ? <Text strong style={{ color: '#1677ff', whiteSpace: 'nowrap' }}>{label}</Text>
+        : <Text type="secondary" style={{ whiteSpace: 'nowrap' }}>{label}</Text>}
+    </Tooltip>
+  );
+};
 
 export default function PaymentPage() {
   const screens = useBreakpoint();
@@ -121,8 +131,8 @@ export default function PaymentPage() {
       totals: sumByCurrency(overdue, (r) => r.currency, (r) => r.outstanding), color: '#cf1322' },
     { key: 'partial', label: 'Partially received', count: partial.length, noun: 'invoice',
       totals: sumByCurrency(partial, (r) => r.currency, (r) => r.outstanding), color: '#d46b08' },
-    { key: 'aging', label: 'Total receivables', count: aging.reduce((s, r) => s + r.count, 0), noun: 'invoice',
-      totals: sumByCurrency(aging, (r) => r.currency, (r) => r.total), color: '#1677ff' },
+    { key: 'aging', label: 'Total receivables', count: aging.length, noun: 'invoice',
+      totals: sumByCurrency(aging, (r) => r.currency, (r) => r.outstanding), color: '#1677ff' },
     { key: 'differences', label: 'Receipt differences', count: differences.length, noun: 'milestone',
       totals: sumByCurrency(differences, (r) => r.currency, (r) => r.difference), color: '#722ed1' },
   ];
@@ -131,40 +141,60 @@ export default function PaymentPage() {
     {
       title: 'Customer',
       key: 'customer',
-      render: (_: unknown, r: AgingRow) => (
-        <div>
-          <Text strong style={{ fontSize: 13 }}>{r.customerName}</Text>
-          {r.customerCode && <Text type="secondary" style={{ display: 'block', fontSize: 11 }}>{r.customerCode}</Text>}
-        </div>
-      ),
+      width: 190,
+      render: (_: unknown, r: AgingRow) => customerCell(r.customerName, r.siteName),
     },
-    { title: 'Currency', dataIndex: 'currency', key: 'currency', width: 90 },
-    ...AGING_COLUMNS.map(({ key, title }) => ({
-      title,
-      dataIndex: key,
-      key,
-      align: 'right' as const,
-      width: 125,
-      render: (v: number) => (v ? (
-        <Text style={{ color: key === 'notDue' ? undefined : key === 'd1to30' ? '#d48806' : '#cf1322' }}>{fmt(v)}</Text>
-      ) : <Text type="secondary">—</Text>),
-    })),
     {
-      title: 'Total Outstanding',
-      dataIndex: 'total',
-      key: 'total',
-      align: 'right' as const,
-      width: 150,
-      render: (v: number, r: AgingRow) => <Text strong>{fmt(v, r.currency)}</Text>,
+      title: 'SoW Title',
+      key: 'sow',
+      width: 220,
+      render: (_: unknown, r: AgingRow) => (r.sows.length ? (
+        <div>
+          {r.sows.map((sow, i) => (
+            <div key={i}>
+              <Text style={{ fontSize: 13 }}>{sow.title || 'No title'}</Text>
+              {sow.sowId && <Text type="secondary" style={{ fontSize: 11 }}> · {sow.sowId}</Text>}
+            </div>
+          ))}
+        </div>
+      ) : <Text type="secondary">—</Text>),
     },
-    { title: 'Invoices', dataIndex: 'count', key: 'count', align: 'right' as const, width: 85 },
+    {
+      title: 'PO Number',
+      key: 'po',
+      width: 140,
+      render: (_: unknown, r: AgingRow) => (r.poNumbers.length ? r.poNumbers.join(', ') : <Text type="secondary">—</Text>),
+    },
+    {
+      title: 'Invoice No',
+      dataIndex: 'invoiceNumber',
+      key: 'invoiceNumber',
+      width: 140,
+      render: (n: string) => <Text code style={{ fontSize: 12 }}>{n}</Text>,
+    },
+    {
+      title: 'Amount Outstanding',
+      dataIndex: 'outstanding',
+      key: 'outstanding',
+      align: 'right' as const,
+      width: 160,
+      render: (v: number, r: AgingRow) => <Text strong style={{ whiteSpace: 'nowrap' }}>{fmt(v, r.currency)}</Text>,
+    },
+    {
+      title: 'Aging Days',
+      dataIndex: 'agingDays',
+      key: 'agingDays',
+      width: 130,
+      sorter: (a: AgingRow, b: AgingRow) => a.agingDays - b.agingDays,
+      defaultSortOrder: 'descend' as const,
+      render: (_: number, r: AgingRow) => agingDaysCell(r),
+    },
   ];
 
   // Totals per currency for the aging table's summary rows.
   const agingTotals = [...new Set(aging.map((r) => r.currency))].map((currency) => {
     const rows = aging.filter((r) => r.currency === currency);
-    const sum = (key: keyof AgingRow) => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
-    return { currency, buckets: AGING_COLUMNS.map(({ key }) => sum(key)), total: sum('total'), count: sum('count') };
+    return { currency, total: rows.reduce((s, r) => s + r.outstanding, 0), count: rows.length };
   });
 
   const differenceColumns = [
@@ -324,25 +354,22 @@ export default function PaymentPage() {
               children: (
                 <>
                   <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
-                    Outstanding amount of every unpaid invoice, by customer and currency, grouped by days past the payment due date.
+                    Every unpaid invoice with its outstanding amount in the invoice's own currency. Aging Days counts the days past the payment due date; invoices due within a week are shown in blue.
                   </Text>
                   <Table
-                    rowKey={(r) => `${r.customerName}:${r.currency}`} size="small" loading={isLoading}
+                    rowKey="_id" size="small" loading={isLoading}
                     dataSource={aging} columns={agingColumns} pagination={false}
-                    scroll={{ x: 1100 }} locale={emptyText('No outstanding receivables')}
+                    scroll={{ x: 980 }} locale={emptyText('No outstanding receivables')}
                     summary={() => agingTotals.length ? (
                       <>
                         {agingTotals.map((t) => (
                           <Table.Summary.Row key={t.currency} style={{ background: '#fafafa' }}>
-                            <Table.Summary.Cell index={0}><Text strong>Total</Text></Table.Summary.Cell>
-                            <Table.Summary.Cell index={1}><Text strong>{t.currency}</Text></Table.Summary.Cell>
-                            {t.buckets.map((v, i) => (
-                              <Table.Summary.Cell key={i} index={i + 2} align="right">
-                                <Text strong>{v ? fmt(v) : '—'}</Text>
-                              </Table.Summary.Cell>
-                            ))}
-                            <Table.Summary.Cell index={7} align="right"><Text strong>{fmt(t.total, t.currency)}</Text></Table.Summary.Cell>
-                            <Table.Summary.Cell index={8} align="right"><Text strong>{t.count}</Text></Table.Summary.Cell>
+                            <Table.Summary.Cell index={0} colSpan={4}>
+                              <Text strong>Total {t.currency}</Text>
+                              <Text type="secondary"> · {t.count} invoice{t.count === 1 ? '' : 's'}</Text>
+                            </Table.Summary.Cell>
+                            <Table.Summary.Cell index={4} align="right"><Text strong>{fmt(t.total, t.currency)}</Text></Table.Summary.Cell>
+                            <Table.Summary.Cell index={5} />
                           </Table.Summary.Row>
                         ))}
                       </>
